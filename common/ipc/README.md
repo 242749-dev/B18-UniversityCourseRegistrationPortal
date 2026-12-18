@@ -22,15 +22,32 @@ Each registration message is exactly 32 bytes. Offsets are in bytes, starting fr
 
 The codec rejects unknown headers, message types, and status combinations, as well as zero IDs. Transport readers must collect a full frame even when `read()` returns fewer bytes. EOF within a frame or a rejected frame is a protocol error. Each FIFO frame fits within `PIPE_BUF` and should be sent in one write so bytes from concurrent writers cannot interleave within a frame. If interrupted before transfer or a nonblocking pipe lacks room, retry the complete frame after handling `EINTR` or waiting for writability. Handle a closed peer through `EPIPE` with `SIGPIPE` suppressed.
 
-## Planned connections
+## Connections
 
 | Transport | Direction | Registration traffic |
 |---|---|---|
-| Unnamed pipes | GUI ↔ each worker | GUI submits to Student Portal and receives results from it |
+| Unnamed pipes | GUI ↔ Student Portal | RegistrationRequest, AllocationResult, and portal control frames |
 | `portal_to_clash` | Student Portal → Timetable Clash Checker | RegistrationRequest |
 | `clash_to_seat` | Timetable Clash Checker → Seat Allocator | ValidationResult |
 | `seat_to_portal` | Seat Allocator → Student Portal | AllocationResult |
 
-The GUI will create the FIFOs in a private per-run directory and launch each worker with `fork()` and `exec()`. It will close unused pipe descriptors in each process and use close-on-exec for descriptors workers should never inherit. Worker initialization must coordinate FIFO opening so that a peer starting late cannot deadlock startup.
+The GUI creates `portal_to_clash` and `seat_to_portal` in a private per-run directory printed in the Student Portal event log. It starts `b18_portal_worker` with `fork()` and `execv()`; the two unnamed pipe ends become worker stdin and stdout. Unused pipe descriptors are close-on-exec or closed after fork. Other workers and `clash_to_seat` are planned connections.
 
-For coordinated shutdown, the GUI will stop accepting requests and close input pipes, signal workers still running after a grace period, reap each child with `waitpid()`, and then remove the FIFOs. Workers will use their control pipe EOF or a termination signal to stop their work loops, wake and join their POSIX threads, and release mutexes and semaphores. Lifecycle events use pipe closure and signals outside the registration frame.
+The Student Portal retries unsent requests when a clash reader is unavailable. Once a request is written, the portal waits for a matching result and does not retransmit it. Seat input can reconnect after EOF. The portal discards a partial frame at disconnect and ignores full frames with invalid contents, wrong message types, mismatched IDs, or duplicate results. Each FIFO has one expected producer writing an entire frame atomically.
+
+Linux `signalfd` delivers `SIGINT` to the GUI and `SIGINT` / `SIGUSR1` to the worker outside signal-handler context. The worker refreshes its statistics on `SIGUSR1`. On shutdown or GUI pipe loss, it wakes both POSIX threads, joins them, and releases its synchronization resources. The GUI closes the pipes, signals the worker, reaps it with `waitpid()`, and removes the FIFO directory. A bounded shutdown grace period precedes escalation to `SIGKILL`.
+
+### Student Portal control frames
+
+The GUI pipes also carry 32-byte frames with magic `B18T`, version 1, a type byte, a detail byte, one zero byte, and three big-endian unsigned 64-bit fields. FIFO peers use only the `B18P` format described above.
+
+| Type | Flow | Detail | Three numeric fields |
+|---|---|---|---|
+| 1 SetPolicy | GUI → worker | 0 FCFS, 1 SJF | Unused |
+| 2 Compare | GUI → worker | Unused | Unused |
+| 3 Stats | Worker → GUI | Receiver active, scheduler busy, clash connected, seat data seen (bits 0–3) | Queue size, locally serviced count, scheduler stack bytes |
+| 4 Serviced | Worker → GUI | Unused | Request ID, waiting in μs, turnaround in μs |
+| 5 Forwarded | Worker → GUI | Unused | Request ID, unused, unused |
+| 6 Rejected | Worker → GUI | Unused | Request ID, unused, unused |
+| 7 Notice | Worker → GUI | Frame or channel event code | Unused |
+| 8 Comparison | Worker → GUI | 0 FCFS, 1 SJF | Mean waiting in μs, mean turnaround in μs, throughput in thousandths of a request per second |

@@ -15,11 +15,25 @@ endif()
 add_library(b18_ipc common/ipc/message.cpp)
 target_include_directories(b18_ipc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/common")
 
+add_library(b18_portal_scheduling modules/student_portal/scheduling.cpp)
+target_include_directories(b18_portal_scheduling PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/modules")
+target_link_libraries(b18_portal_scheduling PUBLIC b18_ipc)
+
+add_executable(b18_portal_worker modules/student_portal/worker.cpp)
+target_link_libraries(b18_portal_worker PRIVATE b18_portal_scheduling Threads::Threads)
+
+add_library(b18_portal_ui app/portal_process.cpp app/portal_tab.cpp)
+set_target_properties(b18_portal_ui PROPERTIES AUTOMOC ON)
+target_link_libraries(b18_portal_ui PUBLIC Qt5::Widgets b18_ipc PRIVATE b18_portal_scheduling Threads::Threads)
+
 add_executable(b18_portal app/main.cpp)
-target_link_libraries(b18_portal PRIVATE Qt5::Widgets)
+target_link_libraries(b18_portal PRIVATE b18_portal_ui)
+add_dependencies(b18_portal b18_portal_worker)
 
 include(CTest)
 if(BUILD_TESTING)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+
     add_executable(b18_ipc_test tests/ipc_message_test.cpp)
     target_link_libraries(b18_ipc_test PRIVATE b18_ipc)
     add_test(NAME ipc_message COMMAND b18_ipc_test)
@@ -29,4 +43,28 @@ if(BUILD_TESTING)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 10
     )
+
+    add_executable(b18_portal_scheduling_test tests/portal_scheduling_test.cpp)
+    target_link_libraries(b18_portal_scheduling_test PRIVATE b18_portal_scheduling)
+    add_test(NAME portal_scheduling COMMAND b18_portal_scheduling_test)
+
+    add_executable(b18_portal_process_test tests/portal_process_test.cpp)
+    target_include_directories(b18_portal_process_test PRIVATE app)
+    target_link_libraries(b18_portal_process_test PRIVATE b18_portal_ui b18_portal_scheduling)
+    add_dependencies(b18_portal_process_test b18_portal_worker)
+    add_test(NAME portal_worker_reaping COMMAND b18_portal_process_test)
+    set_tests_properties(portal_worker_reaping PROPERTIES TIMEOUT 10)
+
+    add_executable(b18_portal_widget_test tests/portal_widget_test.cpp)
+    target_include_directories(b18_portal_widget_test PRIVATE app)
+    target_link_libraries(b18_portal_widget_test PRIVATE b18_portal_ui)
+    add_dependencies(b18_portal_widget_test b18_portal_worker)
+    add_test(NAME portal_widget COMMAND b18_portal_widget_test
+        "${CMAKE_CURRENT_BINARY_DIR}/student-portal-performance.png")
+    set_tests_properties(portal_widget PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 10)
+
+    add_test(NAME portal_integration COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/portal_integration_test.py"
+        "$<TARGET_FILE:b18_portal_worker>" "$<TARGET_FILE:b18_portal>")
+    set_tests_properties(portal_integration PROPERTIES TIMEOUT 30)
 endif()
