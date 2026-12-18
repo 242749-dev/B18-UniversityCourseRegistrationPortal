@@ -1,10 +1,17 @@
+#include "portal_tab.h"
+
 #include <QApplication>
 #include <QLabel>
 #include <QMainWindow>
+#include <QSocketNotifier>
 #include <QString>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+
+#include <csignal>
+#include <iostream>
+#include <sys/signalfd.h>
 
 namespace {
 
@@ -23,14 +30,33 @@ void addModuleTab(QTabWidget& tabs, const QString& name, const QString& descript
 
 int main(int argc, char* argv[])
 {
+    sigset_t interrupt;
+    sigemptyset(&interrupt);
+    sigaddset(&interrupt, SIGINT);
+    if (sigprocmask(SIG_BLOCK, &interrupt, nullptr) != 0 || signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
+        std::cerr << "Could not configure application signals\n";
+        return 1;
+    }
+    b18::ipc::FileDescriptor signalFd(signalfd(-1, &interrupt, SFD_CLOEXEC | SFD_NONBLOCK));
+    if (!signalFd) {
+        std::cerr << "Could not monitor application interrupts\n";
+        return 1;
+    }
+
     QApplication application(argc, argv);
+    QSocketNotifier interrupts(signalFd.get(), QSocketNotifier::Read);
+    QObject::connect(&interrupts, &QSocketNotifier::activated, &application, [&application, &signalFd] {
+        signalfd_siginfo info{};
+        if (read(signalFd.get(), &info, sizeof(info)) == sizeof(info)) {
+            application.quit();
+        }
+    });
     QMainWindow window;
     window.setWindowTitle(QStringLiteral("B18 University Course Registration Portal"));
-    window.resize(800, 480);
+    window.resize(1200, 740);
 
     auto* tabs = new QTabWidget(&window);
-    addModuleTab(*tabs, QStringLiteral("Student Portal"),
-                 QStringLiteral("Registration request queue · FCFS and SJF"));
+    tabs->addTab(new b18::portal::PortalTab(tabs), QStringLiteral("Student Portal"));
     addModuleTab(*tabs, QStringLiteral("Seat Allocator"),
                  QStringLiteral("Seat allocation and waiting lists · Priority and Round Robin"));
     addModuleTab(*tabs, QStringLiteral("Timetable Clash Checker"),
