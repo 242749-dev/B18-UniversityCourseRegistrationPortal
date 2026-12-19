@@ -19,10 +19,12 @@ namespace b18::seat {
 class SeatTab : public QWidget {
     Q_OBJECT
 public:
-    explicit SeatTab(const QString& fifoDirectory, QWidget* parent = nullptr);
+    explicit SeatTab(const QString& fifoDirectory, QWidget* parent = nullptr, app::WorkerGroup* group = nullptr);
     bool workerRunning() const { return process_.pid() > 0; }
 
 signals:
+    // Cumulative allocation decisions and jobs waiting for the allocator.
+    void allocationProgress(qulonglong processed, qulonglong pending);
     void allocationReceived(const b18::ipc::Frame& frame);
     void workerStopped();
 

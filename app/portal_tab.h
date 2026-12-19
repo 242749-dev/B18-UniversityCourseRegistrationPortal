@@ -23,11 +23,17 @@ namespace b18::portal {
 class PortalTab : public QWidget {
     Q_OBJECT
 public:
-    explicit PortalTab(QWidget* parent = nullptr);
+    explicit PortalTab(QWidget* parent = nullptr, app::WorkerGroup* group = nullptr);
     QString fifoDirectory() const { return process_.pid() > 0 ? process_.fifoDirectory() : QString{}; }
     void registrationUnavailable();
+    bool canRegister() const { return workerReady_ && registrationAvailable_ && !closing_; }
+    int pendingRegistrations() const { return totals_[0] + totals_[1] + totals_[2]; }
+    std::uint64_t submitRegistration(std::uint64_t studentId, std::uint64_t courseId);
+    void finishSubmitting();
 
 signals:
+    void registrationAvailabilityChanged();
+    void registrationFinished(qulonglong requestId, bool interrupted);
     void allocationReceived(const b18::ipc::Frame& frame);
 
 private:
@@ -49,6 +55,7 @@ private:
     qint64 workerPid_ = -1;
     bool workerReady_ = false;
     bool registrationAvailable_ = true;
+    bool closing_ = false;
 
     QLineEdit* student_;
     QComboBox* course_;

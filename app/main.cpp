@@ -1,9 +1,8 @@
-#include "clash_tab.h"
-#include "portal_tab.h"
-#include "seat_tab.h"
+#include "registration_window.h"
+
+#include "ipc/pipe_channel.h"
 
 #include <QApplication>
-#include <QMainWindow>
 #include <QSocketNotifier>
 #include <QString>
 #include <QTabWidget>
@@ -29,36 +28,20 @@ int main(int argc, char* argv[])
     }
 
     QApplication application(argc, argv);
+    b18::app::RegistrationWindow window;
     QSocketNotifier interrupts(signalFd.get(), QSocketNotifier::Read);
-    QObject::connect(&interrupts, &QSocketNotifier::activated, &application, [&application, &signalFd] {
+    QObject::connect(&interrupts, &QSocketNotifier::activated, &application, [&window, &signalFd] {
         signalfd_siginfo info{};
         if (read(signalFd.get(), &info, sizeof(info)) == sizeof(info)) {
-            application.quit();
+            window.close();
         }
     });
-    QMainWindow window;
-    window.setWindowTitle(QStringLiteral("B18 University Course Registration Portal"));
-    window.resize(1200, 740);
-
-    auto* tabs = new QTabWidget(&window);
-    auto* portal = new b18::portal::PortalTab(tabs);
-    tabs->addTab(portal, QStringLiteral("Student Portal"));
-    auto* seat = new b18::seat::SeatTab(portal->fifoDirectory(), tabs);
-    tabs->addTab(seat, QStringLiteral("Seat Allocator"));
-    auto* clash = new b18::clash::ClashTab(portal->fifoDirectory(), tabs);
-    QObject::connect(portal, &b18::portal::PortalTab::allocationReceived, clash, &b18::clash::ClashTab::settle);
-    QObject::connect(seat, &b18::seat::SeatTab::workerStopped, portal, &b18::portal::PortalTab::registrationUnavailable);
-    QObject::connect(clash, &b18::clash::ClashTab::workerStopped, portal, &b18::portal::PortalTab::registrationUnavailable);
-    if (!seat->workerRunning() || !clash->workerRunning()) {
-        portal->registrationUnavailable();
-    }
-    tabs->addTab(clash, QStringLiteral("Timetable Clash Checker"));
-    window.setCentralWidget(tabs);
     window.show();
 
     if (application.arguments().contains(QStringLiteral("--smoke-test"))) {
+        auto* tabs = qobject_cast<QTabWidget*>(window.centralWidget());
         QTimer::singleShot(0, &window, [&application, &window, tabs] {
-            if (!window.isVisible() || tabs->count() != 3) {
+            if (!window.isVisible() || !tabs || tabs->count() != 4) {
                 application.exit(1);
                 return;
             }
@@ -73,9 +56,5 @@ int main(int argc, char* argv[])
         });
     }
 
-    const int result = application.exec();
-    // The Student Portal owns the FIFO directory shared by all three workers.
-    delete clash;
-    delete seat;
-    return result;
+    return application.exec();
 }
