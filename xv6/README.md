@@ -84,6 +84,8 @@ The pinned `syscall.h` uses IDs 1 through 21. Reserve the next three numbers for
 | 23 | Ayan | `setquantum(int ticks)` | Range 1–100 timer ticks, with a one-tick default. Apply the new quantum on the process's next dispatch. A dispatch starts a fresh slice. |
 | 24 | Bilal | `setcpulimit(int ticks)` | A positive value caps cumulative CPU ticks since process creation. Zero means unlimited. Reject negative values and finite limits at or below the ticks already consumed. Sleep time is excluded. |
 
+Ayan’s standalone patch and combined priority test results are documented in the [Phase 6C guide](QUANTUM.md).
+
 ### Scheduler and integration strategy
 
 - Create one shared foundation commit in the implementation phase. One maintainer owns syscall numbers, dispatch registration, user declarations and assembly stubs in `syscall.h`, `syscall.c`, `user.h`, and `usys.S`. The same commit owns shared fields and initialization, the scheduler selection and timer hooks, and build entries for separately owned implementations and tests. Until each implementation lands, its handler returns `-1` and the kernel retains its default scheduling behavior.
