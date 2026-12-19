@@ -57,6 +57,8 @@ The **Seat Allocator** and **Registration Surge** tabs share live session counte
 
 The **Timetable Clash Checker** and **Registration Surge** tabs share live validation metrics and 30-second backlog and throughput graphs. See the [Phase 7C measurements](VALIDATION_METRICS.md) for the paired workloads and recovery timings.
 
+The [Phase 7D integration and performance report](SURGE_INTEGRATION.md) documents the shared design and compares registration throughput with and without worker pauses across three trials.
+
 ## Directory layout
 
 | Path | Responsibility |
