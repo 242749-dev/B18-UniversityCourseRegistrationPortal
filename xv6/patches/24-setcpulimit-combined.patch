@@ -1,0 +1,848 @@
+diff --git a/Makefile b/Makefile
+index 09d790c..dd1aeb7 100644
+--- a/Makefile
++++ b/Makefile
+@@ -175,11 +175,14 @@ UPROGS=\
+ 	_ln\
+ 	_ls\
+ 	_mkdir\
++	_prioritytest\
++	_quantumtest\
+ 	_rm\
+ 	_sh\
+ 	_stressfs\
+ 	_usertests\
+ 	_wc\
++	_cpulimittest\
+ 	_zombie\
+ 
+ fs.img: mkfs README $(UPROGS)
+@@ -249,7 +252,8 @@ qemu-nox-gdb: fs.img xv6.img .gdbinit
+ 
+ EXTRA=\
+ 	mkfs.c ulib.c user.h cat.c echo.c forktest.c grep.c kill.c\
+-	ln.c ls.c mkdir.c rm.c stressfs.c usertests.c wc.c zombie.c\
++	ln.c ls.c mkdir.c prioritytest.c rm.c stressfs.c usertests.c wc.c zombie.c cpulimittest.c\
++	quantumtest.c\
+ 	printf.c umalloc.c\
+ 	README dot-bochsrc *.pl toc.* runoff runoff1 runoff.list\
+ 	.gdbinit.tmpl gdbutil\
+diff --git a/cpulimittest.c b/cpulimittest.c
+new file mode 100644
+index 0000000..37a7dd1
+--- /dev/null
++++ b/cpulimittest.c
+@@ -0,0 +1,116 @@
++#include "types.h"
++#include "stat.h"
++#include "user.h"
++#include "syscall.h"
++
++#define check(ok) verify(ok, __LINE__)
++
++static void
++verify(int ok, int line)
++{
++  if(!ok){
++    printf(1, "cpulimittest FAIL line %d\n", line);
++    exit();
++  }
++}
++
++// Wall time only bounds the test. The kernel counts local CPU samples.
++static void
++burn(uint duration)
++{
++  uint start = uptime();
++  while(uptime() - start < duration)
++    ;
++}
++
++static void
++worker(int fd, char mode)
++{
++  char arg[] = "0";
++  char *args[] = { "cpulimittest", arg, 0 };
++
++#if defined(SYS_setpriority) && defined(SYS_setquantum)
++  check(setpriority(10) == 0 && setquantum(100) == 0);
++  sleep(2);  // Activate the new slice.
++#endif
++  if(mode != 'f')
++    check(setcpulimit(mode == 'e' ? 50 : 12) == 0);
++  if(mode == 's')
++    sleep(25);
++  if(mode == 'f' || mode == 'e')
++    burn(6);
++  check(setcpulimit(-1) == -1);
++  if(mode == 'e'){
++    arg[0] += fd;
++    exec(args[0], args);
++    check(0);
++  }
++  write(fd, "R", 1);
++  burn(120);
++  write(fd, "X", 1);
++  exit();
++}
++
++static void
++run(char mode)
++{
++  int f[2], pid;
++  uint start, elapsed;
++  char c;
++
++  check(pipe(f) == 0);
++  if(mode == 'f')
++    check(setcpulimit(50) == 0);
++  pid = fork();
++  check(pid >= 0);
++  if(pid == 0)
++    worker(f[1], mode);
++  check(setcpulimit(0) == 0);
++  close(f[1]);
++  start = uptime();
++  check(read(f[0], &c, 1) == 1 && c == 'R');
++  check(read(f[0], &c, 1) == 0);
++  check(wait() == pid);
++  elapsed = uptime() - start;
++  close(f[0]);
++  printf(1, "case %c elapsed %d wall ticks\n", mode, elapsed);
++  check(elapsed < 90);
++  if(mode == 's')
++    check(elapsed >= 25);
++}
++
++int
++main(int argc, char **argv)
++{
++  int fd, pid;
++
++  if(argc == 2){
++    fd = argv[1][0] - '0';
++    check(setcpulimit(2) == -1); // exec kept the consumed ticks.
++    write(fd, "R", 1);
++    burn(120);
++    write(fd, "X", 1);
++    exit();
++  }
++  // The shell may have spent several CPU ticks loading this image.
++  // Start the small-limit checks with a fresh counter.
++  pid = fork();
++  check(pid >= 0);
++  if(pid > 0){
++    check(wait() == pid);
++    exit();
++  }
++  check(setcpulimit(-2147483647-1) == -1);
++  check(setcpulimit(2147483647) == 0);
++  check(setcpulimit(4) == 0 && setcpulimit(0) == 0);
++  burn(10);
++  check(setcpulimit(2) == -1);
++  run('f');
++  burn(25);
++  check(setcpulimit(12) == -1); // The next child can install this cap.
++  run('b');
++  run('s');
++  run('e');
++  printf(1, "cpulimittest PASS\n");
++  exit();
++}
+diff --git a/defs.h b/defs.h
+index 82fb982..e6a23a3 100644
+--- a/defs.h
++++ b/defs.h
+@@ -113,12 +113,16 @@ struct proc*    myproc();
+ void            pinit(void);
+ void            procdump(void);
+ void            scheduler(void) __attribute__((noreturn));
++int             setpriority(int);
+ void            sched(void);
+ void            setproc(struct proc*);
++int             setquantum(int);
+ void            sleep(void*, struct spinlock*);
+ void            userinit(void);
+ int             wait(void);
+ void            wakeup(void*);
++int             setcpulimit(int);
++int             cputick(void);
+ void            yield(void);
+ 
+ // swtch.S
+diff --git a/param.h b/param.h
+index a7e90ef..c06486a 100644
+--- a/param.h
++++ b/param.h
+@@ -1,3 +1,7 @@
++#define QUANTUM_MIN      1
++#define QUANTUM_MAX      100
++#define QUANTUM_DEFAULT  1
++
+ #define NPROC        64  // maximum number of processes
+ #define KSTACKSIZE 4096  // size of per-process kernel stack
+ #define NCPU          8  // maximum number of CPUs
+@@ -12,3 +16,6 @@
+ #define NBUF         (MAXOPBLOCKS*3)  // size of disk block cache
+ #define FSSIZE       1000  // size of file system in blocks
+ 
++#define PRIORITY_MIN      0
++#define PRIORITY_MAX      10
++#define PRIORITY_DEFAULT  5
+diff --git a/prioritytest.c b/prioritytest.c
+new file mode 100644
+index 0000000..ed1ded0
+--- /dev/null
++++ b/prioritytest.c
+@@ -0,0 +1,171 @@
++#include "types.h"
++#include "user.h"
++#include "param.h"
++
++#define KEEP_PRIORITY (-1)
++#define RACE_TICKS 16
++
++struct worker {
++  int priority;
++  int invalid;
++  int reexec;
++};
++
++struct result {
++  int worker;
++  int batches;
++};
++
++static void
++fail(char *message)
++{
++  printf(2, "prioritytest FAIL: %s\n", message);
++  exit();
++}
++
++static void
++runworker(int index, int ready, int start, int results)
++{
++  int deadline;
++  char token = 'r';
++  struct result result = {index, 0};
++
++  if(write(ready, &token, 1) != 1)
++    fail("send ready");
++  close(ready);
++  if(read(start, &deadline, sizeof(deadline)) != sizeof(deadline))
++    fail("receive start");
++  close(start);
++
++  while(uptime() < deadline){
++    for(volatile int i = 0; i < 10000; i++)
++      ;
++    result.batches++;
++  }
++
++  if(write(results, &result, sizeof(result)) != sizeof(result))
++    fail("report work");
++  close(results);
++  exit();
++}
++
++static void
++startworker(struct worker worker, int index, int ready, int start, int results)
++{
++  if(worker.priority != KEEP_PRIORITY && setpriority(worker.priority) != 0)
++    fail("set worker priority");
++  if(worker.invalid && setpriority(worker.invalid) != -1)
++    fail("invalid worker priority was accepted");
++  if(worker.reexec){
++    int values[] = {index, ready, start, results};
++    // xv6 uses file descriptors 0 through 15.
++    char args[4][3];
++    char *argv[] = {"prioritytest", "--worker", args[0], args[1], args[2], args[3], 0};
++
++    for(int i = 0; i < 4; i++){
++      args[i][0] = '0' + values[i] / 10;
++      args[i][1] = '0' + values[i] % 10;
++      args[i][2] = 0;
++    }
++    exec("/prioritytest", argv);
++    fail("exec worker");
++  }
++  runworker(index, ready, start, results);
++}
++
++// winner is -1 for equal priorities, otherwise the worker expected to win
++// on a single CPU. Both workers receive the same deadline after reaching the gate.
++static void
++race(char *name, struct worker first, struct worker second, int winner, int smp)
++{
++  struct worker workers[] = {first, second};
++  int ready[2], start[2], results[2], pids[2], deadlines[2];
++  int batches[] = {-1, -1};
++  int firstpid, secondpid;
++  char token;
++
++  if(pipe(ready) < 0 || pipe(start) < 0 || pipe(results) < 0)
++    fail("create pipes");
++  for(int i = 0; i < 2; i++){
++    pids[i] = fork();
++    if(pids[i] < 0)
++      fail("fork worker");
++    if(pids[i] == 0){
++      close(ready[0]);
++      close(start[1]);
++      close(results[0]);
++      startworker(workers[i], i, ready[1], start[0], results[1]);
++    }
++  }
++
++  close(ready[1]);
++  close(start[0]);
++  close(results[1]);
++  for(int i = 0; i < 2; i++)
++    if(read(ready[0], &token, 1) != 1)
++      fail("wait for both workers");
++  close(ready[0]);
++
++  deadlines[0] = deadlines[1] = uptime() + RACE_TICKS;
++  if(write(start[1], deadlines, sizeof(deadlines)) != sizeof(deadlines))
++    fail("release both workers");
++  close(start[1]);
++
++  for(int i = 0; i < 2; i++){
++    struct result result;
++    if(read(results[0], &result, sizeof(result)) != sizeof(result)
++       || result.worker < 0 || result.worker > 1 || batches[result.worker] != -1)
++      fail("read unique worker results");
++    batches[result.worker] = result.batches;
++  }
++  close(results[0]);
++  firstpid = wait();
++  secondpid = wait();
++  if(!((firstpid == pids[0] && secondpid == pids[1])
++       || (firstpid == pids[1] && secondpid == pids[0])) || wait() != -1)
++    fail("reap both workers");
++
++  printf(1, "%s: %d / %d CPU batches in %d ticks\n", name, batches[0], batches[1], RACE_TICKS);
++  if(smp || winner == -1){
++    if(batches[0] <= 0 || batches[1] <= 0)
++      fail(name);
++  } else if(batches[winner] <= 0 || batches[1-winner] != 0){
++    fail(name);
++  }
++}
++
++int
++main(int argc, char *argv[])
++{
++  int smp = argc == 2 && strcmp(argv[1], "smp") == 0;
++  struct worker inherit = {KEEP_PRIORITY, 0, 0};
++
++  if(argc == 6 && strcmp(argv[1], "--worker") == 0)
++    runworker(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5]));
++  if(argc != 1 && !smp)
++    fail("usage: prioritytest [smp]");
++
++  race("default 5 beats 4", inherit, (struct worker){4, 0, 0}, 0, smp);
++  race("default 5 loses to 6", inherit, (struct worker){6, 0, 0}, 1, smp);
++
++  for(int priority = PRIORITY_MIN; priority <= PRIORITY_MAX; priority++)
++    if(setpriority(priority) != 0)
++      fail("valid priority was rejected");
++  if(setpriority(-2147483647 - 1) != -1 || setpriority(2147483647) != -1)
++    fail("extreme invalid arguments");
++  if(setpriority(PRIORITY_DEFAULT) != 0)
++    fail("restore default priority");
++
++  race("priority 0 vs 10", (struct worker){0, 0, 0}, (struct worker){10, 0, 0}, 1, smp);
++  race("equal priority 7", (struct worker){7, 0, 0}, (struct worker){7, 0, 0}, -1, smp);
++  race("reject -1 and keep 8", (struct worker){8, -1, 0}, (struct worker){6, 0, 0}, 0, smp);
++  race("reject 11 and keep 2", (struct worker){2, 11, 0}, (struct worker){4, 0, 0}, 1, smp);
++  race("exec keeps priority 8", (struct worker){8, 0, 1}, (struct worker){6, 0, 0}, 0, smp);
++
++  if(setpriority(8) != 0)
++    fail("set parent priority");
++  race("fork inherits priority 8", inherit, (struct worker){6, 0, 0}, 0, smp);
++
++  printf(1, "prioritytest PASS (%s)\n", smp ? "two CPUs" : "single CPU");
++  exit();
++}
+diff --git a/proc.c b/proc.c
+index 806b1b1..3eab965 100644
+--- a/proc.c
++++ b/proc.c
+@@ -10,6 +10,7 @@
+ struct {
+   struct spinlock lock;
+   struct proc proc[NPROC];
++  int next[PRIORITY_MAX + 1]; // Next slot to consider within each priority.
+ } ptable;
+ 
+ static struct proc *initproc;
+@@ -87,7 +88,13 @@ allocproc(void)
+ 
+ found:
+   p->state = EMBRYO;
++  p->cpu_limit = 0;
++  p->cpu_ticks = 0;
+   p->pid = nextpid++;
++  p->priority = PRIORITY_DEFAULT;
++  p->quantum = QUANTUM_DEFAULT;
++  p->slice_quantum = QUANTUM_DEFAULT;
++  p->slice_ticks = 0;
+ 
+   release(&ptable.lock);
+ 
+@@ -198,6 +205,7 @@ fork(void)
+   }
+   np->sz = curproc->sz;
+   np->parent = curproc;
++  np->cpu_limit = curproc->cpu_limit;
+   *np->tf = *curproc->tf;
+ 
+   // Clear %eax so that fork returns 0 in the child.
+@@ -214,6 +222,8 @@ fork(void)
+ 
+   acquire(&ptable.lock);
+ 
++  np->priority = curproc->priority;
++  np->quantum = curproc->quantum;
+   np->state = RUNNABLE;
+ 
+   release(&ptable.lock);
+@@ -311,6 +321,43 @@ wait(void)
+   }
+ }
+ 
++int
++setpriority(int priority)
++{
++  if(priority < PRIORITY_MIN || priority > PRIORITY_MAX)
++    return -1;
++
++  acquire(&ptable.lock);
++  myproc()->priority = priority;
++  release(&ptable.lock);
++  return 0;
++}
++
++// Called with ptable.lock held. Each priority has an independent rotation.
++static struct proc*
++pickrunnable(void)
++{
++  struct proc *p;
++  int priority = PRIORITY_MIN - 1;
++  int offset, slot;
++
++  for(p = ptable.proc; p < &ptable.proc[NPROC]; p++)
++    if(p->state == RUNNABLE && p->priority > priority)
++      priority = p->priority;
++  if(priority < PRIORITY_MIN)
++    return 0;
++
++  for(offset = 0; offset < NPROC; offset++){
++    slot = (ptable.next[priority] + offset) % NPROC;
++    p = &ptable.proc[slot];
++    if(p->state == RUNNABLE && p->priority == priority){
++      ptable.next[priority] = (slot + 1) % NPROC;
++      return p;
++    }
++  }
++  return 0;
++}
++
+ //PAGEBREAK: 42
+ // Per-CPU process scheduler.
+ // Each CPU calls scheduler() after setting itself up.
+@@ -330,17 +377,15 @@ scheduler(void)
+     // Enable interrupts on this processor.
+     sti();
+ 
+-    // Loop over process table looking for process to run.
+     acquire(&ptable.lock);
+-    for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
+-      if(p->state != RUNNABLE)
+-        continue;
+-
++    if((p = pickrunnable()) != 0){
+       // Switch to chosen process.  It is the process's job
+       // to release ptable.lock and then reacquire it
+       // before jumping back to us.
+       c->proc = p;
+       switchuvm(p);
++      p->slice_quantum = p->quantum;
++      p->slice_ticks = 0;
+       p->state = RUNNING;
+ 
+       swtch(&(c->scheduler), p->context);
+@@ -381,6 +426,56 @@ sched(void)
+   mycpu()->intena = intena;
+ }
+ 
++int
++setquantum(int ticks)
++{
++  if(ticks < QUANTUM_MIN || ticks > QUANTUM_MAX)
++    return -1;
++
++  acquire(&ptable.lock);
++  myproc()->quantum = ticks;
++  release(&ptable.lock);
++  return 0;
++}
++
++int
++setcpulimit(int limit)
++{
++  struct proc *p = myproc();
++
++  acquire(&ptable.lock);
++  if(limit < 0 || (limit && (uint)limit <= p->cpu_ticks)){
++    release(&ptable.lock);
++    return -1;
++  }
++  p->cpu_limit = limit;
++  release(&ptable.lock);
++  return 0;
++}
++
++// One sample per local timer interrupt. Saturate at the largest
++// representable limit so unlimited execution cannot wrap the counter.
++int
++cputick(void)
++{
++  struct proc *p = myproc();
++  int preempt = 0;
++
++  if(p == 0)
++    return 0;
++  acquire(&ptable.lock);
++  if(p->state == RUNNING){
++    if(p->cpu_ticks < 0x7fffffff)
++      p->cpu_ticks++;
++    if(p->cpu_limit && p->cpu_ticks >= (uint)p->cpu_limit)
++      p->killed = 1;
++    else
++      preempt = ++p->slice_ticks >= p->slice_quantum;
++  }
++  release(&ptable.lock);
++  return preempt;
++}
++
+ // Give up the CPU for one scheduling round.
+ void
+ yield(void)
+diff --git a/proc.h b/proc.h
+index 1647114..2622745 100644
+--- a/proc.h
++++ b/proc.h
+@@ -40,15 +40,22 @@ struct proc {
+   pde_t* pgdir;                // Page table
+   char *kstack;                // Bottom of kernel stack for this process
+   enum procstate state;        // Process state
++  int priority;                // Scheduling priority, protected by ptable.lock
+   int pid;                     // Process ID
+   struct proc *parent;         // Parent process
+   struct trapframe *tf;        // Trap frame for current syscall
+   struct context *context;     // swtch() here to run process
+   void *chan;                  // If non-zero, sleeping on chan
++  int cpu_limit;               // Lifetime tick cap, zero for unlimited
++  uint cpu_ticks;              // Local timer samples while running
+   int killed;                  // If non-zero, have been killed
+   struct file *ofile[NOFILE];  // Open files
+   struct inode *cwd;           // Current directory
+   char name[16];               // Process name (debugging)
++  // Protected by ptable.lock.
++  int quantum;                 // Configured ticks for the next dispatch
++  int slice_quantum;           // Tick budget for the current dispatch
++  int slice_ticks;             // Local timer interrupts in this dispatch
+ };
+ 
+ // Process memory is laid out contiguously, low addresses first:
+diff --git a/quantumtest.c b/quantumtest.c
+new file mode 100644
+index 0000000..b900858
+--- /dev/null
++++ b/quantumtest.c
+@@ -0,0 +1,143 @@
++#include "types.h"
++#include "user.h"
++#include "param.h"
++
++#define KEEP_QUANTUM 0
++#define TEST_QUANTUM 12
++#define SLEEP_WARMUP 5
++#define SPIN_MARGIN 8
++
++enum probe_mode { NORMAL, INVALID, REEXEC, RESLEEP, DEFERRED };
++
++static void
++fail(char *message)
++{
++  printf(2, "quantumtest FAIL: %s\n", message);
++  exit();
++}
++
++static void
++invalidcalls(void)
++{
++  int invalid[] = {0, -1, QUANTUM_MAX + 1, -2147483647 - 1, 2147483647};
++
++  for(int i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
++    if(setquantum(invalid[i]) != -1)
++      fail("invalid argument accepted");
++}
++
++static void
++spin(uint start, uint duration)
++{
++  while((uint)uptime() - start < duration)
++    ;
++}
++
++static void
++runprobe(int fd, int expected, enum probe_mode mode)
++{
++  uint start, finish;
++
++  // Block so the timed work starts on a fresh dispatch.
++  if(sleep(1) != 0)
++    fail("sleep before probe");
++  if(mode == RESLEEP){
++    spin(uptime(), SLEEP_WARMUP);
++    if(sleep(1) != 0)
++      fail("sleep after partial slice");
++  }
++  if(mode == DEFERRED && setquantum(QUANTUM_MIN) != 0)
++    fail("update during active slice");
++
++  // A blocked observer becomes runnable when it receives the start tick.
++  start = uptime();
++  if(write(fd, &start, sizeof(start)) != sizeof(start))
++    fail("send start tick");
++  spin(start, expected + SPIN_MARGIN);
++  finish = uptime();
++  if(write(fd, &finish, sizeof(finish)) != sizeof(finish))
++    fail("send finish tick");
++  close(fd);
++  exit();
++}
++
++static void
++probe(char *name, int requested, int expected, enum probe_mode mode, int smp)
++{
++  int p[2], pid;
++  uint start, finish, delay;
++
++  if(pipe(p) != 0)
++    fail("create probe pipe");
++  pid = fork();
++  if(pid < 0)
++    fail("fork probe");
++  if(pid == 0){
++    close(p[0]);
++    if(requested != KEEP_QUANTUM && setquantum(requested) != 0)
++      fail("set probe quantum");
++    if(mode == INVALID)
++      invalidcalls();
++    if(mode == REEXEC){
++      char fd[] = {'0' + p[1] / 10, '0' + p[1] % 10, 0};
++      char *args[] = {"quantumtest", "--probe", fd, 0};
++
++      exec("/quantumtest", args);
++      fail("exec probe");
++    }
++    runprobe(p[1], expected, mode);
++  }
++
++  close(p[1]);
++  if(read(p[0], &start, sizeof(start)) != sizeof(start))
++    fail("read start tick");
++  delay = (uint)uptime() - start;
++  if(read(p[0], &finish, sizeof(finish)) != sizeof(finish)
++     || finish - start < expected + SPIN_MARGIN)
++    fail("read finish tick");
++  close(p[0]);
++  if(wait() != pid || wait() != -1)
++    fail("reap probe");
++
++  printf(1, "%s: configured slice %d, observer delay %d wall ticks\n",
++         name, expected, delay);
++  // APIC ticks on CPU 0 drive uptime. Sampling within a tick can shift the
++  // observed delay by one tick when the worker and observer share that CPU.
++  if(!smp && (delay < expected - 1 || delay > expected + 1))
++    fail(name);
++  // The observer can run during the worker's long slice on the second CPU.
++  if(smp && expected == QUANTUM_MAX && delay >= QUANTUM_MAX / 2)
++    fail("observer made no concurrent progress");
++}
++
++int
++main(int argc, char *argv[])
++{
++  int smp = argc == 2 && strcmp(argv[1], "smp") == 0;
++
++  if(argc == 3 && strcmp(argv[1], "--probe") == 0)
++    runprobe(atoi(argv[2]), TEST_QUANTUM, NORMAL);
++  if(argc != 1 && !smp)
++    fail("usage: quantumtest [smp]");
++
++  probe("default", KEEP_QUANTUM, QUANTUM_DEFAULT, NORMAL, smp);
++  for(int ticks = QUANTUM_MIN; ticks <= QUANTUM_MAX; ticks++)
++    if(setquantum(ticks) != 0)
++      fail("valid argument rejected");
++  if(setquantum(QUANTUM_DEFAULT) != 0)
++    fail("restore default quantum");
++  probe("minimum", QUANTUM_MIN, QUANTUM_MIN, NORMAL, smp);
++  probe("four ticks", 4, 4, NORMAL, smp);
++  probe("maximum", QUANTUM_MAX, QUANTUM_MAX, NORMAL, smp);
++  probe("default after reaping", KEEP_QUANTUM, QUANTUM_DEFAULT, NORMAL, smp);
++  probe("invalid calls preserve setting", TEST_QUANTUM, TEST_QUANTUM, INVALID, smp);
++  probe("exec preserves setting", TEST_QUANTUM, TEST_QUANTUM, REEXEC, smp);
++  probe("sleep starts a fresh slice", TEST_QUANTUM, TEST_QUANTUM, RESLEEP, smp);
++  probe("update takes effect next dispatch", TEST_QUANTUM, TEST_QUANTUM, DEFERRED, smp);
++  if(setquantum(TEST_QUANTUM) != 0)
++    fail("set parent quantum");
++  probe("fork inherits setting", KEEP_QUANTUM, TEST_QUANTUM, NORMAL, smp);
++
++  printf(1, "quantumtest PASS (%s)\n", smp ? "two CPUs" : "single CPU");
++  exit();
++}
+diff --git a/syscall.c b/syscall.c
+index ee85261..b3ae0f1 100644
+--- a/syscall.c
++++ b/syscall.c
+@@ -103,6 +103,9 @@ extern int sys_unlink(void);
+ extern int sys_wait(void);
+ extern int sys_write(void);
+ extern int sys_uptime(void);
++extern int sys_setcpulimit(void);
++extern int sys_setpriority(void);
++extern int sys_setquantum(void);
+ 
+ static int (*syscalls[])(void) = {
+ [SYS_fork]    sys_fork,
+@@ -126,6 +129,9 @@ static int (*syscalls[])(void) = {
+ [SYS_link]    sys_link,
+ [SYS_mkdir]   sys_mkdir,
+ [SYS_close]   sys_close,
++[SYS_setcpulimit] sys_setcpulimit,
++[SYS_setpriority] sys_setpriority,
++[SYS_setquantum] sys_setquantum,
+ };
+ 
+ void
+diff --git a/syscall.h b/syscall.h
+index bc5f356..75b195d 100644
+--- a/syscall.h
++++ b/syscall.h
+@@ -20,3 +20,6 @@
+ #define SYS_link   19
+ #define SYS_mkdir  20
+ #define SYS_close  21
++#define SYS_setpriority 22
++#define SYS_setquantum 23
++#define SYS_setcpulimit 24
+diff --git a/sysproc.c b/sysproc.c
+index 0686d29..be2ead4 100644
+--- a/sysproc.c
++++ b/sysproc.c
+@@ -56,6 +56,16 @@ sys_sbrk(void)
+   return addr;
+ }
+ 
++int
++sys_setquantum(void)
++{
++  int ticks;
++
++  if(argint(0, &ticks) < 0)
++    return -1;
++  return setquantum(ticks);
++}
++
+ int
+ sys_sleep(void)
+ {
+@@ -89,3 +99,23 @@ sys_uptime(void)
+   release(&tickslock);
+   return xticks;
+ }
++
++int
++sys_setpriority(void)
++{
++  int priority;
++
++  if(argint(0, &priority) < 0)
++    return -1;
++  return setpriority(priority);
++}
++
++int
++sys_setcpulimit(void)
++{
++  int limit;
++
++  if(argint(0, &limit) < 0)
++    return -1;
++  return setcpulimit(limit);
++}
+diff --git a/trap.c b/trap.c
+index 41c66eb..6d7857d 100644
+--- a/trap.c
++++ b/trap.c
+@@ -36,6 +36,8 @@ idtinit(void)
+ void
+ trap(struct trapframe *tf)
+ {
++  int preempt = 0;
++
+   if(tf->trapno == T_SYSCALL){
+     if(myproc()->killed)
+       exit();
+@@ -55,6 +57,7 @@ trap(struct trapframe *tf)
+       release(&tickslock);
+     }
+     lapiceoi();
++    preempt = cputick();
+     break;
+   case T_IRQ0 + IRQ_IDE:
+     ideintr();
+@@ -100,10 +103,8 @@ trap(struct trapframe *tf)
+   if(myproc() && myproc()->killed && (tf->cs&3) == DPL_USER)
+     exit();
+ 
+-  // Force process to give up CPU on clock tick.
+-  // If interrupts were on while locks held, would need to check nlock.
+-  if(myproc() && myproc()->state == RUNNING &&
+-     tf->trapno == T_IRQ0+IRQ_TIMER)
++  // The timer arrived with interrupts enabled and accounting holds no locks.
++  if(preempt)
+     yield();
+ 
+   // Check if the process has been killed since we yielded
+diff --git a/user.h b/user.h
+index 4f99c52..58e81ce 100644
+--- a/user.h
++++ b/user.h
+@@ -23,6 +23,9 @@ int getpid(void);
+ char* sbrk(int);
+ int sleep(int);
+ int uptime(void);
++int setcpulimit(int ticks);
++int setpriority(int priority);
++int setquantum(int ticks);
+ 
+ // ulib.c
+ int stat(const char*, struct stat*);
+diff --git a/usys.S b/usys.S
+index 8bfd8a1..69318d0 100644
+--- a/usys.S
++++ b/usys.S
+@@ -29,3 +29,6 @@ SYSCALL(getpid)
+ SYSCALL(sbrk)
+ SYSCALL(sleep)
+ SYSCALL(uptime)
++SYSCALL(setpriority)
++SYSCALL(setquantum)
++SYSCALL(setcpulimit)

@@ -86,6 +86,8 @@ The pinned `syscall.h` uses IDs 1 through 21. Reserve the next three numbers for
 
 Ayan’s standalone patch and combined priority test results are documented in the [Phase 6C guide](QUANTUM.md).
 
+[Phase 6D CPU limits](CPULIMIT.md) includes standalone and combined patches for the pinned baseline, with QEMU results.
+
 ### Scheduler and integration strategy
 
 - Create one shared foundation commit in the implementation phase. One maintainer owns syscall numbers, dispatch registration, user declarations and assembly stubs in `syscall.h`, `syscall.c`, `user.h`, and `usys.S`. The same commit owns shared fields and initialization, the scheduler selection and timer hooks, and build entries for separately owned implementations and tests. Until each implementation lands, its handler returns `-1` and the kernel retains its default scheduling behavior.
