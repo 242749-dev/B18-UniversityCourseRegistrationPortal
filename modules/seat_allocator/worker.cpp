@@ -262,7 +262,7 @@ private:
             if (stopping_) {
                 return;
             }
-            if (descriptors[5].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            if ((descriptors[3].revents | descriptors[5].revents) & (POLLERR | POLLHUP | POLLNVAL)) {
                 stop();
                 return;
             }
@@ -281,8 +281,15 @@ private:
                 nextOutput = Clock::now() + Milliseconds{fifoRetryMs};
             }
             if (descriptors[3].revents & POLLIN) {
-                std::uint64_t value;
-                read(resultsReady_.get(), &value, sizeof(value));
+                eventfd_t value;
+                int status;
+                do {
+                    status = eventfd_read(resultsReady_.get(), &value);
+                } while (status < 0 && errno == EINTR);
+                if (status < 0 && errno != EAGAIN) {
+                    stop();
+                    return;
+                }
             }
             if (results && !stopping_) {
                 flushResults(results);

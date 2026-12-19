@@ -266,10 +266,10 @@ void PortalTab::receive(const ipc::Frame& frame)
         QString outcome = tr("timetable clash");
         if (result->allocation == ipc::AllocationStatus::Allocated) {
             state = RequestState::Completed;
-            outcome = tr("seat allocated");
+            outcome = tr("seat confirmed");
         } else if (result->allocation == ipc::AllocationStatus::Waitlisted) {
             state = RequestState::Waiting;
-            outcome = tr("added to waiting list");
+            outcome = tr("waiting list entry confirmed");
         }
         setStatus(result->requestId, state);
         log(tr("Request %1 — %2.").arg(amount(result->requestId), outcome));
