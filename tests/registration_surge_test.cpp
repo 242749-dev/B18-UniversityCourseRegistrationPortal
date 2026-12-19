@@ -1,5 +1,6 @@
 #include "clash_tab.h"
 #include "portal_tab.h"
+#include "registration_surge.h"
 #include "registration_window.h"
 #include "seat_tab.h"
 #include "seat_allocator/scheduling.h"
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <csignal>
+#include <iomanip>
 #include <iostream>
 #include <set>
 #include <stdexcept>
@@ -161,9 +163,10 @@ public:
     qulonglong validationBacklog = 0;
 };
 
-void audit(TestWindow& window, int size)
+void audit(TestWindow& window, int size, bool timetableProbes = true)
 {
     const auto* validations = window.findChild<QTableWidget*>("clashResults");
+    const auto* waitlist = window.findChild<QTableWidget*>("seatWaitlist");
     require(validations->rowCount() == size && window.requests->rowCount() == size,
             "missing or extra portal or timetable rows");
     require(window.outcomes == window.seatOutcomes, "seat and portal outcome streams differ");
@@ -179,6 +182,7 @@ void audit(TestWindow& window, int size)
     std::array<int, b18::courses.size()> waiting{};
     qulonglong allocatedStudent = 0;
     qulonglong waitingStudent = 0;
+    int waitlistRow = 0;
     for (const auto& frame : window.outcomes) {
         const auto result = *b18::ipc::decode(frame);
         require(result.requestId > 0 && result.requestId <= static_cast<unsigned>(size)
@@ -193,8 +197,17 @@ void audit(TestWindow& window, int size)
         } else {
             require(result.allocation == AllocationStatus::Waitlisted, "unexpected seat outcome");
             ++waiting[index];
+            require(waitlistRow < waitlist->rowCount()
+                        && waitlist->item(waitlistRow, 0)->text().toULongLong() == result.studentId
+                        && waitlist->item(waitlistRow, 2)->text().toInt() == waiting[index],
+                    "incorrect per-course waitlist position or student");
+            ++waitlistRow;
             if (index == 0) waitingStudent = result.studentId;
         }
+    }
+    require(waitlist->rowCount() == waitlistRow, "unexpected waitlist rows");
+    if (!timetableProbes) {
+        return;
     }
     int totalAllocated = 0;
     for (std::size_t i = 0; i < allocated.size(); ++i) {
@@ -249,6 +262,107 @@ void wave(TestWindow& window, int size)
     audit(window, size);
 }
 
+void measure(TestWindow& window, int size, bool paused)
+{
+    auto* surge = window.findChild<b18::app::RegistrationSurge*>();
+    b18::app::AllocationSample sample{};
+    bool sawThroughput = false;
+    bool consistent = true;
+    const auto observer = QObject::connect(window.seat, &b18::seat::SeatTab::allocationMeasured, &window,
+        [&](const b18::app::AllocationSample& latest) {
+            consistent = consistent && latest.processed >= sample.processed
+                && latest.allocated + latest.waitlisted <= latest.processed
+                && latest.pending >= latest.queue && latest.pending <= latest.queue + 1
+                && latest.peakQueue >= latest.queue && latest.peakQueue >= sample.peakQueue
+                && latest.meanWaitMs >= 0 && latest.requestsPerSecond >= 0;
+            sawThroughput = sawThroughput || latest.requestsPerSecond > 0;
+            sample = latest;
+        });
+    window.startWave(size);
+    qint64 slowestHeartbeatMs = 0;
+    if (paused) {
+        for (int percent : {10, 30, 55}) {
+            require(until([&] { return window.outcomes.size() >= static_cast<unsigned>(size * percent / 100); },
+                          90000), "processing did not reach pause checkpoint");
+            const auto before = sample;
+            window.pauseWorkers();
+            QElapsedTimer hold;
+            hold.start();
+            qint64 heartbeatMs = -1;
+            QTimer::singleShot(40, &window, [&] { heartbeatMs = hold.elapsed(); });
+            require(until([&] { return hold.elapsed() >= 110; }), "pause did not service Qt events");
+            const auto during = sample;
+            const auto frozen = window.outcomes.size();
+            const auto startHold = surge->timing();
+            require(until([&] { return hold.elapsed() >= 450; }), "pause hold timed out");
+            const auto endHold = surge->timing();
+            require(heartbeatMs >= 0 && heartbeatMs < 200 && window.outcomes.size() == frozen
+                        && sample.paused && sample.requestsPerSecond == 0 && sample.processed == during.processed
+                        && sample.queue == during.queue
+                        && endHold.elapsedSeconds - startHold.elapsedSeconds >= 0.30
+                        && endHold.activeSeconds == startHold.activeSeconds,
+                    "workers progressed while paused, active time advanced, or Qt was unresponsive");
+            slowestHeartbeatMs = std::max(slowestHeartbeatMs, heartbeatMs);
+            window.resumeWorkers();
+            require(until([&] { return window.outcomes.size() > frozen; }, 8000),
+                    "registration pipeline did not resume");
+            require(until([&] {
+                return !sample.paused && sample.processed > during.processed && sample.requestsPerSecond > 0;
+            }, 8000), "allocator throughput did not recover");
+            std::cout << "pause at " << percent << "%, processed before/during/after "
+                      << before.processed << '/' << during.processed << '/' << sample.processed
+                      << ", queue " << before.queue << '/' << during.queue << '/' << sample.queue
+                      << ", requests/s " << before.requestsPerSecond << '/' << during.requestsPerSecond
+                      << '/' << sample.requestsPerSecond << '\n';
+        }
+    }
+    require(until([&] {
+        return window.outcomes.size() == static_cast<unsigned>(size)
+            && window.seatOutcomes.size() == static_cast<unsigned>(size) && sample.processed == static_cast<unsigned>(size)
+            && sample.pending == 0;
+    }, 90000), "workload did not drain");
+    const auto measured = sample;
+    const auto [elapsed, active] = surge->timing();
+    require(consistent && sawThroughput && measured.allocated == 44
+                && measured.waitlisted == static_cast<unsigned>(size - 44)
+                && measured.peakQueue > 0 && measured.queue == 0 && measured.meanWaitMs > 0,
+            "allocation metrics did not reconcile with workload");
+    require(active > 0 && (paused ? elapsed - active >= 1.3 : elapsed == active),
+            "elapsed and active timings disagree with pause schedule");
+    const auto* seatTotals = window.seat->findChild<QLabel*>("allocationTotals");
+    const auto* surgeTotals = surge->findChild<QLabel*>("allocationTotals");
+    require(seatTotals && surgeTotals && seatTotals->text() == surgeTotals->text()
+                && surgeTotals->text().contains(QStringLiteral("Processed %1").arg(size))
+                && window.seat->findChild<QWidget*>("allocationLiveGraph")
+                && surge->findChild<QWidget*>("allocationLiveGraph"),
+            "live metrics or graph missing from a panel");
+    audit(window, size, false);
+    std::cout << std::fixed << std::setprecision(3) << "RESULT " << size << (paused ? " paused" : " baseline")
+              << " elapsed_s=" << elapsed << " active_s=" << active
+              << " elapsed_rps=" << size / elapsed << " active_rps=" << size / active
+              << " allocated=" << measured.allocated << " waitlisted=" << measured.waitlisted
+              << " peak_queue=" << measured.peakQueue << " mean_wait_ms=" << measured.meanWaitMs
+              << " final_pending=" << measured.pending << " final_queue=" << measured.queue
+              << " max_heartbeat_ms=" << slowestHeartbeatMs << '\n';
+    if (size == 100 && paused) {
+        const auto first = b18::ipc::decode(*std::find_if(window.outcomes.begin(), window.outcomes.end(),
+            [](const Frame& frame) {
+                const auto result = b18::ipc::decode(frame);
+                return result->courseId == 101 && result->allocation == AllocationStatus::Allocated;
+            }));
+        require(window.portal->submitRegistration(first->studentId, 101)
+                    && until([&] { return window.outcomes.size() == 101; })
+                    && window.portal->submitRegistration(first->studentId, 102),
+                "could not submit duplicate and clash probes");
+        require(until([&] { return sample.processed == 102 && window.outcomes.size() == 102; })
+                    && sample.allocated == measured.allocated && sample.waitlisted == measured.waitlisted
+                    && b18::ipc::decode(window.outcomes[100])->allocation == AllocationStatus::Allocated
+                    && b18::ipc::decode(window.outcomes[101])->allocation == AllocationStatus::Skipped,
+                "duplicate or skipped decisions incorrectly changed allocation totals");
+    }
+    QObject::disconnect(observer);
+}
+
 void closePaused(TestWindow& window)
 {
     window.pauseWorkers();
@@ -287,7 +401,7 @@ int main(int argc, char** argv)
     QApplication application(argc, argv);
     signal(SIGPIPE, SIG_IGN);
     try {
-        require(argc == 2, "expected a size or shutdown scenario");
+        require(argc == 2 || argc == 3, "expected a size or shutdown scenario and optional measurement mode");
         std::array<pid_t, 3> pids{};
         QString directory;
         {
@@ -296,7 +410,13 @@ int main(int argc, char** argv)
             directory = window.portal->fifoDirectory();
             require(QFile::exists(directory + "/seat_to_portal"), "FIFO missing");
             const QString scenario = QString::fromLocal8Bit(argv[1]);
-            if (scenario == "close") {
+            if (argc == 3) {
+                const QString mode = QString::fromLocal8Bit(argv[2]);
+                require(mode == "baseline" || mode == "paused", "unknown measurement mode");
+                measure(window, scenario.toInt(), mode == "paused");
+                window.close();
+                require(until([&] { return !window.isVisible(); }), "measured surge did not close");
+            } else if (scenario == "close") {
                 closePaused(window);
             } else if (scenario == "failure") {
                 failPaused(window);
