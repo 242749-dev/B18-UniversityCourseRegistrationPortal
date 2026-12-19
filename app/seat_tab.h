@@ -20,9 +20,11 @@ class SeatTab : public QWidget {
     Q_OBJECT
 public:
     explicit SeatTab(const QString& fifoDirectory, QWidget* parent = nullptr);
+    bool workerRunning() const { return process_.pid() > 0; }
 
 signals:
     void allocationReceived(const b18::ipc::Frame& frame);
+    void workerStopped();
 
 private:
     void receive(const ipc::Frame& frame);

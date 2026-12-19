@@ -46,7 +46,12 @@ int main(int argc, char* argv[])
     auto* seat = new b18::seat::SeatTab(portal->fifoDirectory(), tabs);
     tabs->addTab(seat, QStringLiteral("Seat Allocator"));
     auto* clash = new b18::clash::ClashTab(portal->fifoDirectory(), tabs);
-    QObject::connect(seat, &b18::seat::SeatTab::allocationReceived, clash, &b18::clash::ClashTab::settle);
+    QObject::connect(portal, &b18::portal::PortalTab::allocationReceived, clash, &b18::clash::ClashTab::settle);
+    QObject::connect(seat, &b18::seat::SeatTab::workerStopped, portal, &b18::portal::PortalTab::registrationUnavailable);
+    QObject::connect(clash, &b18::clash::ClashTab::workerStopped, portal, &b18::portal::PortalTab::registrationUnavailable);
+    if (!seat->workerRunning() || !clash->workerRunning()) {
+        portal->registrationUnavailable();
+    }
     tabs->addTab(clash, QStringLiteral("Timetable Clash Checker"));
     window.setCentralWidget(tabs);
     window.show();

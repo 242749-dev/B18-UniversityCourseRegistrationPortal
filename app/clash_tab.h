@@ -9,9 +9,14 @@ class QTableWidget;
 namespace b18::clash {
 
 class ClashTab : public QWidget {
+    Q_OBJECT
 public:
     explicit ClashTab(const QString& directory, QWidget* parent = nullptr);
+    bool workerRunning() const { return process_.pid() > 0; }
     void settle(const ipc::Frame& result) { process_.submit(result); }
+
+signals:
+    void workerStopped();
 
 private:
     void receive(const ipc::Frame& frame);

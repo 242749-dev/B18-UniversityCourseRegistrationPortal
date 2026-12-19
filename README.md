@@ -23,7 +23,7 @@ CTest covers the Phase 1 IPC format and Qt smoke test, deterministic scheduling 
 
 ## Seat Allocator
 
-The Seat Allocator tab displays the worker PID, thread activity, per-course capacity, request outcomes, and waiting lists. The worker receives validated registrations through `clash_to_seat` and sends the outcomes back to the Student Portal through `seat_to_portal`. Student Portal submissions wait for validation if the clash worker is unavailable.
+The Seat Allocator tab displays the worker PID, thread activity, per-course capacity, request outcomes, and waiting lists. The worker receives validated registrations through `clash_to_seat` and sends the outcomes back to the Student Portal through `seat_to_portal`. Each course has its own one-based waitlist positions. A repeat request retains the original position.
 
 Priority scheduling selects the highest-priority ready course and keeps arrival order among equal priorities. Round Robin rotates ready requests after a 4 ms time slice. Course 101 has 10 seats. Once a course is full, new eligible students join its waiting list. A repeated request ID is ignored, and another request ID for the same student and course reuses that student's current allocation status without consuming another place. A timetable clash is returned as skipped.
 
@@ -35,9 +35,13 @@ CTest verifies that 100 eligible registrations for course 101 produce 10 allocat
 
 Submit course 101 and then 102 for the same student to see a clash. The sample timetable uses Monday 09:00–10:30 for 101, Monday 10:00–11:30 for 102, Tuesday 09:00–10:30 for 103 and Monday 10:30–12:00 for 104. Intervals exclude the end time, so 101 and 104 can both register. The checker compares different courses only. Repeat submissions for the same course retain the allocator's duplicate handling.
 
-The validator reserves each clear course in FIFO arrival order under a mutex. An overlapping request is rejected while a reservation is pending. A waitlist result releases that reservation, so the student can retry. The application keeps schedules in memory for one session. Restart the application after a worker failure.
+The validator reserves each clear course in FIFO arrival order under a mutex. An overlapping request is rejected while a reservation is pending or a seat is allocated. A reservation is released after all pending requests for that student and course return waitlisted. The Student Portal relays each matched outcome through Qt to settle the reservation. The application keeps schedules and allocations in memory for one session. If a worker exits, the Student Portal disables submissions and marks outstanding requests interrupted. Restart the application to begin a new session.
 
 The live FIFO or LRU cache holds three student schedules. Switching policies resets the cache and its counters while retaining registrations. A miss loads one page from the backing timetable and counts as one simulated page fault. The graph runs both algorithms on the same fixed 24 student lookups from a cold cache at each capacity from one to six pages. Hover over the chart for the counts. The offscreen end-to-end test saves the graph to `build/clash-performance.png` and verifies the three workers together, including seat counts and clash worker failure.
+
+## Phase 5 integration checks
+
+Run the full suite sequentially with `(cd build && ctest --output-on-failure)` or in parallel with `(cd build && ctest -j 11 --output-on-failure)`. Add `-R 'system_integration|worker_shutdown'` to select the new checks. The three pipeline tests send 100, 500 and 1000 registrations through all real workers. Each run uses four equal course cohorts followed by overlapping requests and a repeat waitlist request. The checks compare request IDs and fields at each stage, allocations against capacity, course waitlist positions, and the allocator's reported totals. The shutdown check forces output backpressure and verifies clean exit on input loss, output loss and SIGINT.
 
 ## Directory layout
 

@@ -17,7 +17,9 @@ int main(int argc, char** argv)
     b18::portal::PortalTab portal;
     b18::seat::SeatTab seat(portal.fifoDirectory());
     b18::clash::ClashTab clash(portal.fifoDirectory());
-    QObject::connect(&seat, &b18::seat::SeatTab::allocationReceived, &clash, &b18::clash::ClashTab::settle);
+    QObject::connect(&portal, &b18::portal::PortalTab::allocationReceived, &clash, &b18::clash::ClashTab::settle);
+    QObject::connect(&clash, &b18::clash::ClashTab::workerStopped,
+                     &portal, &b18::portal::PortalTab::registrationUnavailable);
     clash.resize(1150, 650);
     clash.show();
     auto* pid = clash.findChild<QLabel*>("clashPid");
@@ -34,7 +36,7 @@ int main(int argc, char** argv)
     if (child <= 1 || child == getpid() || kill(child, 0)) return 3;
 
     bool waitlistReceived = false;
-    QObject::connect(&seat, &b18::seat::SeatTab::allocationReceived, &app, [&](const b18::ipc::Frame& frame) {
+    QObject::connect(&portal, &b18::portal::PortalTab::allocationReceived, &app, [&](const b18::ipc::Frame& frame) {
         const auto msg = b18::ipc::decode(frame);
         if (msg && msg->studentId == 610 && msg->allocation == b18::ipc::AllocationStatus::Waitlisted) {
             waitlistReceived = true;
@@ -43,8 +45,8 @@ int main(int argc, char** argv)
     int step = 0;
     QTimer timer;
     QObject::connect(&timer, &QTimer::timeout, &app, [&] {
-        if (!batch->isEnabled()) return;
         if (!step) {
+            if (!batch->isEnabled()) return;
             policy->setCurrentIndex(1);
             student->setText("555");
             for (int i = 0; i < 4; ++i) {
@@ -71,6 +73,8 @@ int main(int argc, char** argv)
             ++step;
         } else if (step == 3) {
             if (requests->item(14, 3)->text() != "Completed" || seats->item(1, 2)->text() != "1") return;
+            course->setCurrentIndex(2);
+            student->returnPressed();
             if (!history->item(1, 3)->text().contains("CS-325L") || chart->accessibleDescription().isEmpty()
                 || !chart->grab().save(app.arguments().at(1)) || kill(child, SIGKILL)) {
                 app.exit(4);
@@ -78,7 +82,8 @@ int main(int argc, char** argv)
             }
             ++step;
         } else if (!policy->isEnabled() && pid->text() == "Stopped") {
-            app.exit(kill(child, 0) == -1 && errno == ESRCH ? 0 : 5);
+            app.exit(kill(child, 0) == -1 && errno == ESRCH && !batch->isEnabled()
+                         && requests->item(15, 3)->text() == "Interrupted" ? 0 : 5);
         }
     });
     timer.start(25);

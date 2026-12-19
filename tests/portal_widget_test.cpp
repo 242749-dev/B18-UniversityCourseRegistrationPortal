@@ -34,6 +34,7 @@ int main(int argc, char* argv[])
 
     bool submitted = false;
     bool measuring = false;
+    bool bulkSubmitted = false;
     QTimer check;
     QObject::connect(&check, &QTimer::timeout, &application, [&] {
         if (!submitted && submit->isEnabled()) {
@@ -73,9 +74,25 @@ int main(int argc, char* argv[])
             benchmark->click();
             measuring = true;
         }
-        if (measuring && benchmark->isEnabled() && !chart->accessibleDescription().isEmpty()) {
+        if (bulkSubmitted) {
+            const bool allQueued = requests->rowCount() == 1003
+                && requests->item(1002, 0)->text() == QStringLiteral("1003");
+            if (!allQueued) {
+                application.exit(1);
+            } else if (requests->item(3, 3)->text() == QStringLiteral("Pending integration")) {
+                application.exit(0);
+            }
+        } else if (measuring && benchmark->isEnabled() && !chart->accessibleDescription().isEmpty()) {
             const auto graph = chart->grab();
-            application.exit(!graph.isNull() && graph.save(application.arguments().at(1)) ? 0 : 1);
+            if (graph.isNull() || !graph.save(application.arguments().at(1))) {
+                application.exit(1);
+                return;
+            }
+            size->setValue(100);
+            for (int batch = 0; batch < 10; ++batch) {
+                submit->click();
+            }
+            bulkSubmitted = true;
         }
     });
     check.start(20);

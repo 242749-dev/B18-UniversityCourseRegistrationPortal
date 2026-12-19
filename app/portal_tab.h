@@ -21,9 +21,14 @@ namespace b18::app { class PerformanceChart; }
 namespace b18::portal {
 
 class PortalTab : public QWidget {
+    Q_OBJECT
 public:
     explicit PortalTab(QWidget* parent = nullptr);
     QString fifoDirectory() const { return process_.pid() > 0 ? process_.fifoDirectory() : QString{}; }
+    void registrationUnavailable();
+
+signals:
+    void allocationReceived(const b18::ipc::Frame& frame);
 
 private:
     enum class RequestState { Queued, PendingIntegration, AwaitingAllocation, Completed, Rejected, Waiting, Interrupted };
@@ -31,6 +36,7 @@ private:
     void submit(int count);
     void receive(const ipc::Frame& frame);
     void stopped(int status);
+    void interruptPending();
     void setRunning(bool running);
     void log(const QString& message);
     void setStatus(std::uint64_t requestId, RequestState state);
@@ -42,6 +48,7 @@ private:
     std::uint64_t nextRequest_ = 1;
     qint64 workerPid_ = -1;
     bool workerReady_ = false;
+    bool registrationAvailable_ = true;
 
     QLineEdit* student_;
     QComboBox* course_;

@@ -35,6 +35,20 @@ int main()
         table.settle({ipc::MessageType::AllocationResult, ipc::ValidationStatus::Clear,
                       ipc::AllocationStatus::Waitlisted, 6, 6, 102});
         if (reserve(14, 6, 101)) return 7;
+        if (reserve(15, 16, 101) || reserve(16, 16, 101)) return 9;
+        auto settle = [&](Id request, Id student, ipc::AllocationStatus allocation) {
+            table.settle({ipc::MessageType::AllocationResult, ipc::ValidationStatus::Clear,
+                          allocation, request, student, 101});
+        };
+        settle(15, 16, ipc::AllocationStatus::Waitlisted);
+        settle(16, 17, ipc::AllocationStatus::Waitlisted); // Mismatched student
+        table.resetCache(policy);
+        if (reserve(17, 16, 102) != 101) return 10;
+        settle(16, 16, ipc::AllocationStatus::Waitlisted);
+        if (reserve(18, 16, 102)) return 11;
+        settle(1, 42, ipc::AllocationStatus::Allocated);
+        settle(4, 42, ipc::AllocationStatus::Waitlisted);
+        if (reserve(19, 42, 102) != 101) return 12;
         for (int capacity = 1; capacity <= 6; ++capacity) {
             const auto sample = benchmark(policy, capacity);
             if (sample.hits + sample.misses != 24 || sample.faults() != sample.misses) return 8;

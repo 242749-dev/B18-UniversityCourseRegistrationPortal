@@ -3,6 +3,8 @@
 #include "timetable_clash_checker/timetable.h"
 
 #include <QComboBox>
+#include <QGridLayout>
+#include <QGroupBox>
 #include <QHeaderView>
 #include <QLabel>
 #include <QPainter>
@@ -87,25 +89,44 @@ ClashTab::ClashTab(const QString& directory, QWidget* parent)
       status_(new QLabel(this)), results_(new QTableWidget(this))
 {
     auto* layout = new QVBoxLayout(this);
-    auto* controls = new QHBoxLayout;
+    layout->setContentsMargins(22, 18, 22, 18);
+    layout->setSpacing(12);
+
+    auto* heading = new QLabel(tr("Timetable validation"), this);
+    QFont title = heading->font();
+    title.setPointSize(title.pointSize() + 7);
+    title.setBold(true);
+    heading->setFont(title);
+    layout->addWidget(heading);
+
+    auto* live = new QGroupBox(tr("Worker status"), this);
+    auto* worker = new QGridLayout(live);
     auto* pid = new QLabel(this);
     pid->setObjectName("clashPid");
+    worker->addWidget(new QLabel(tr("Process PID"), live), 0, 0);
+    worker->addWidget(pid, 1, 0);
+    worker->addWidget(new QLabel(tr("Thread activity"), live), 0, 1);
+    worker->addWidget(activity_, 1, 1);
+    worker->setColumnStretch(1, 1);
+    layout->addWidget(live);
+
+    auto* controls = new QHBoxLayout;
     auto* policy = new QComboBox(this);
     policy->setObjectName("clashPolicy");
     policy->addItems({"FIFO", "LRU"});
-    controls->addWidget(new QLabel(tr("Worker PID"), this));
-    controls->addWidget(pid);
-    controls->addSpacing(24);
-    controls->addWidget(new QLabel(tr("Live cache · 3 pages"), this));
+    auto* policyLabel = new QLabel(tr("Live &cache policy (3 pages)"), this);
+    policyLabel->setBuddy(policy);
+    controls->addWidget(policyLabel);
     controls->addWidget(policy);
     controls->addStretch();
     controls->addWidget(stats_);
     layout->addLayout(controls);
-    layout->addWidget(activity_);
     auto* top = new QHBoxLayout;
     auto* schedule = new QTableWidget(this);
     for (auto* table : {schedule, results_}) {
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        table->setSelectionBehavior(QAbstractItemView::SelectRows);
+        table->setAlternatingRowColors(true);
         table->verticalHeader()->hide();
         table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
         table->horizontalHeader()->setStretchLastSection(true);
@@ -122,6 +143,7 @@ ClashTab::ClashTab(const QString& directory, QWidget* parent)
     layout->addLayout(top, 1);
     layout->addWidget(new QLabel(tr("Validation history"), this));
     results_->setObjectName("clashResults");
+    results_->horizontalHeader()->setResizeContentsPrecision(24);
     results_->setColumnCount(4);
     results_->setHorizontalHeaderLabels({tr("Request"), tr("Student"), tr("Course"), tr("Validation")});
     layout->addWidget(results_, 1);
@@ -137,6 +159,7 @@ ClashTab::ClashTab(const QString& directory, QWidget* parent)
         policy->setEnabled(false);
         activity_->clear();
         status_->setText(tr("Validation worker stopped. Restart the portal to resume registration."));
+        emit workerStopped();
     });
     if (!directory.isEmpty() && process_.start()) {
         pid->setText(QString::number(process_.pid()));

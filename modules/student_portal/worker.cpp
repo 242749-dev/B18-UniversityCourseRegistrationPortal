@@ -154,8 +154,13 @@ private:
             if (status != IoResult::WouldBlock) {
                 break;
             }
-            pollfd descriptors[]{{STDOUT_FILENO, POLLOUT, 0}, {stopEvent_.get(), POLLIN, 0}};
-            if (poll(descriptors, 2, -1) < 0 && errno != EINTR) {
+            pollfd descriptors[]{{STDOUT_FILENO, POLLOUT, 0}, {stopEvent_.get(), POLLIN, 0},
+                                 {STDIN_FILENO, 0, 0}};
+            // A full output pipe must not hide loss of the GUI input writer.
+            if (poll(descriptors, 3, -1) < 0 && errno != EINTR) {
+                break;
+            }
+            if (descriptors[2].revents) {
                 break;
             }
         }
@@ -221,9 +226,9 @@ private:
 
             pollfd descriptors[]{
                 {STDIN_FILENO, POLLIN, 0}, {seat.get(), POLLIN, 0},
-                {stopEvent_.get(), POLLIN, 0}, {clash.get(), 0, 0}
+                {stopEvent_.get(), POLLIN, 0}, {clash.get(), 0, 0}, {STDOUT_FILENO, 0, 0}
             };
-            const int events = poll(descriptors, 4, fifoRetryMs);
+            const int events = poll(descriptors, 5, fifoRetryMs);
             if (events < 0) {
                 if (errno == EINTR) {
                     continue;
@@ -232,6 +237,10 @@ private:
                 break;
             }
             if (stopping_) {
+                break;
+            }
+            if (descriptors[4].revents) {
+                stop();
                 break;
             }
             if (descriptors[3].revents) {

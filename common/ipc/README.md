@@ -33,7 +33,7 @@ The codec rejects unknown headers, message types, and status combinations, as we
 | `clash_to_seat` | Timetable Clash Checker → Seat Allocator | ValidationResult |
 | `seat_to_portal` | Seat Allocator → Student Portal | AllocationResult |
 
-The GUI creates all three FIFOs in a private per-run directory printed in the Student Portal event log. It starts `b18_portal_worker`, `b18_clash_worker` and `b18_seat_worker` with `fork()` and `execv()`. Each worker has a separate pair of unnamed pipes for stdin and stdout. Unused pipe descriptors are close-on-exec or closed after fork. The GUI relays seat outcomes to the clash worker to settle provisional reservations by matching all three IDs.
+The GUI creates all three FIFOs in a private per-run directory printed in the Student Portal event log. It starts `b18_portal_worker`, `b18_clash_worker` and `b18_seat_worker` with `fork()` and `execv()`. Each worker has a separate pair of unnamed pipes for stdin and stdout. Unused pipe descriptors are close-on-exec or closed after fork. After the Student Portal receives a seat outcome over its FIFO and matches all three IDs, the GUI relays that outcome to the clash worker to settle the provisional reservation.
 
 The Student Portal retries unsent requests when a clash reader is unavailable. Once a request is written, the portal waits for a matching result and does not retransmit it. Seat input can reconnect after EOF. The portal discards a partial frame at disconnect and ignores full frames with invalid contents, wrong message types, mismatched IDs, or duplicate results. Each FIFO has one expected producer writing an entire frame atomically.
 
@@ -70,6 +70,7 @@ Seat control messages use the same layout with magic `B18S`. The worker also sen
 | 6 Notice | Worker → GUI | Malformed control frame (1), malformed validation (2), unknown course (3), repeated request ID (4), repeated student registration (5), or clash peer disconnected (6) | Request ID when available, unused, unused |
 | 7 Comparison | Worker → GUI | 0 Priority, 1 Round Robin | Mean waiting in μs, mean turnaround in μs, throughput in thousandths of a request per second |
 | 8 OutputStats | Worker → GUI | Unused | Results awaiting FIFO delivery, unused, unused |
+| 9 WaitlistPosition | Worker → GUI | Unused | Request ID, one-based position within the course, unused |
 
 ### Timetable Clash Checker control frames
 

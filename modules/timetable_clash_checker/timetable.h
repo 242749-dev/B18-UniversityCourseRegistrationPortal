@@ -107,17 +107,18 @@ public:
     Id reserve(const ipc::Message& request)
     {
         const auto student = request.studentId;
-        auto schedule = cache_.lookup(student, [&] { return registrations_[student]; });
+        auto& registrations = registrations_[student];
+        auto schedule = cache_.lookup(student, [&] { return registrations.reserved; });
         const auto index = indexOf(request.courseId);
         for (std::size_t i = 0; i < courses.size(); ++i) {
             if (i != index && schedule[i] && overlaps(meetings[i], meetings[index])) {
                 return courses[i].id;
             }
         }
-        if (!schedule[index]) {
-            registrations_[student] = schedule.set(index);
-            cache_.update(student, schedule);
-            pending_.emplace(request.requestId, request);
+        if (!registrations.allocated[index] && pending_.emplace(request.requestId, request).second) {
+            ++registrations.pending[index];
+            registrations.reserved.set(index);
+            cache_.update(student, registrations.reserved);
         }
         return 0;
     }
@@ -129,17 +130,27 @@ public:
             || it->second.courseId != result.courseId || result.validation != ipc::ValidationStatus::Clear) {
             return;
         }
-        if (result.allocation == ipc::AllocationStatus::Waitlisted) {
-            auto& schedule = registrations_[result.studentId];
-            schedule.reset(indexOf(result.courseId));
-            cache_.update(result.studentId, schedule);
+        auto& registrations = registrations_.at(result.studentId);
+        const auto index = indexOf(result.courseId);
+        if (result.allocation == ipc::AllocationStatus::Allocated) {
+            registrations.allocated.set(index);
+        }
+        if (--registrations.pending[index] == 0 && !registrations.allocated[index]) {
+            registrations.reserved.reset(index);
+            cache_.update(result.studentId, registrations.reserved);
         }
         pending_.erase(it);
     }
 
 private:
+    struct Registrations {
+        Schedule reserved;
+        Schedule allocated;
+        std::array<std::size_t, courses.size()> pending{};
+    };
+
     Cache cache_{Policy::Fifo, 3};
-    std::unordered_map<Id, Schedule> registrations_;
+    std::unordered_map<Id, Registrations> registrations_;
     std::unordered_map<Id, ipc::Message> pending_;
 };
 

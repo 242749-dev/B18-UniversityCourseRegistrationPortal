@@ -35,6 +35,7 @@ void configureTable(QTableWidget& table, const QStringList& labels, int stretchC
     table.setAlternatingRowColors(true);
     table.verticalHeader()->hide();
     table.horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    table.horizontalHeader()->setResizeContentsPrecision(24);
     table.horizontalHeader()->setSectionResizeMode(stretchColumn, QHeaderView::Stretch);
 }
 
@@ -112,7 +113,7 @@ SeatTab::SeatTab(const QString& fifoDirectory, QWidget* parent)
                              + courses_->verticalHeader()->defaultSectionSize() * courses_->rowCount()
                              + courses_->frameWidth() * 2 + 2);
     configureTable(*requests_, {tr("Request"), tr("Student"), tr("Course"), tr("Outcome")}, 3);
-    configureTable(*waitlist_, {tr("Student"), tr("Course")}, 1);
+    configureTable(*waitlist_, {tr("Student"), tr("Course"), tr("Position")}, 1);
     requests_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
 
     auto* left = new QWidget(this);
@@ -199,11 +200,15 @@ void SeatTab::showOutcome(const ipc::Message& result)
         outcome->setText(duplicate ? tr("Already allocated") : tr("Allocated"));
         break;
     case ipc::AllocationStatus::Waitlisted:
+    {
+        const auto position = outcome->data(Qt::UserRole + 1).toString();
         outcome->setText(duplicate ? tr("Already waitlisted") : tr("Waitlisted"));
+        outcome->setToolTip(tr("Waitlist position %1").arg(position));
         if (!duplicate) {
-            appendRow(*waitlist_, {amount(result.studentId), courseName(result.courseId)});
+            appendRow(*waitlist_, {amount(result.studentId), courseName(result.courseId), position});
         }
         break;
+    }
     case ipc::AllocationStatus::Skipped:
         outcome->setText(tr("Timetable clash"));
         break;
@@ -266,6 +271,11 @@ void SeatTab::receive(const ipc::Frame& frame)
     case ControlType::OutputStats:
         deliveries_->setText(tr("%1 awaiting delivery").arg(amount(event->first)));
         break;
+    case ControlType::WaitlistPosition:
+        if (const auto row = rows_.find(event->first); row != rows_.end()) {
+            requests_->item(row->second, 3)->setData(Qt::UserRole + 1, amount(event->second));
+        }
+        break;
     case ControlType::Notice:
         switch (static_cast<Notice>(event->detail)) {
         case Notice::BadGuiFrame:
@@ -317,6 +327,7 @@ void SeatTab::stopped(int status)
             outcome->setText(tr("Interrupted"));
         }
     }
+    emit workerStopped();
 }
 
 } // namespace b18::seat

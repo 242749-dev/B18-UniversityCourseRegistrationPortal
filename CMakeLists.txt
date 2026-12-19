@@ -100,4 +100,16 @@ if(BUILD_TESTING)
     add_dependencies(b18_clash_widget_test b18_portal_worker b18_clash_worker b18_seat_worker)
     add_test(NAME clash_end_to_end COMMAND b18_clash_widget_test "${CMAKE_CURRENT_BINARY_DIR}/clash-performance.png")
     set_tests_properties(clash_end_to_end PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 12)
+
+    set(B18_WORKERS "$<TARGET_FILE:b18_portal_worker>" "$<TARGET_FILE:b18_clash_worker>"
+        "$<TARGET_FILE:b18_seat_worker>")
+    foreach(size IN ITEMS 100 500 1000)
+        add_test(NAME system_integration_${size} COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/system_integration_test.py" ${size} ${B18_WORKERS})
+        set_tests_properties(system_integration_${size} PROPERTIES TIMEOUT 110)
+    endforeach()
+
+    add_test(NAME worker_shutdown COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_shutdown_test.py" ${B18_WORKERS})
+    set_tests_properties(worker_shutdown PROPERTIES TIMEOUT 20)
 endif()
