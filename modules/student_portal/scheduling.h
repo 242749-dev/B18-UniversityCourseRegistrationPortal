@@ -1,9 +1,9 @@
 #ifndef B18_PORTAL_SCHEDULING_H
 #define B18_PORTAL_SCHEDULING_H
 
+#include "course_catalog.h"
 #include "ipc/message.h"
 
-#include <array>
 #include <chrono>
 #include <cstddef>
 #include <vector>
@@ -15,18 +15,8 @@ using Milliseconds = std::chrono::milliseconds;
 
 enum class Policy : std::uint8_t { Fcfs, Sjf };
 
-struct Course {
-    std::uint64_t id;
-    const char* name;
-    Milliseconds service;
-};
-
-inline constexpr std::array<Course, 4> courses{{
-    {101, "CS-325L · Operating Systems Lab", Milliseconds{40}},
-    {102, "CS-313 · Database Systems", Milliseconds{15}},
-    {103, "CS-321 · Computer Networks", Milliseconds{70}},
-    {104, "CS-323 · Software Engineering", Milliseconds{25}}
-}};
+using b18::Course;
+using b18::courses;
 
 struct Job {
     ipc::Message request;

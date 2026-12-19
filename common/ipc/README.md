@@ -27,15 +27,18 @@ The codec rejects unknown headers, message types, and status combinations, as we
 | Transport | Direction | Registration traffic |
 |---|---|---|
 | Unnamed pipes | GUI ↔ Student Portal | RegistrationRequest, AllocationResult, and portal control frames |
+| Unnamed pipes | GUI ↔ Seat Allocator | AllocationResult and seat control frames |
 | `portal_to_clash` | Student Portal → Timetable Clash Checker | RegistrationRequest |
 | `clash_to_seat` | Timetable Clash Checker → Seat Allocator | ValidationResult |
 | `seat_to_portal` | Seat Allocator → Student Portal | AllocationResult |
 
-The GUI creates `portal_to_clash` and `seat_to_portal` in a private per-run directory printed in the Student Portal event log. It starts `b18_portal_worker` with `fork()` and `execv()`; the two unnamed pipe ends become worker stdin and stdout. Unused pipe descriptors are close-on-exec or closed after fork. Other workers and `clash_to_seat` are planned connections.
+The GUI creates all three FIFOs in a private per-run directory printed in the Student Portal event log. It starts `b18_portal_worker` and `b18_seat_worker` with `fork()` and `execv()`. Each worker has a separate pair of unnamed pipes for stdin and stdout. Unused pipe descriptors are close-on-exec or closed after fork. Integration tests provide a timetable validation peer.
 
 The Student Portal retries unsent requests when a clash reader is unavailable. Once a request is written, the portal waits for a matching result and does not retransmit it. Seat input can reconnect after EOF. The portal discards a partial frame at disconnect and ignores full frames with invalid contents, wrong message types, mismatched IDs, or duplicate results. Each FIFO has one expected producer writing an entire frame atomically.
 
-Linux `signalfd` delivers `SIGINT` to the GUI and `SIGINT` / `SIGUSR1` to the worker outside signal-handler context. The worker refreshes its statistics on `SIGUSR1`. On shutdown or GUI pipe loss, it wakes both POSIX threads, joins them, and releases its synchronization resources. The GUI closes the pipes, signals the worker, reaps it with `waitpid()`, and removes the FIFO directory. A bounded shutdown grace period precedes escalation to `SIGKILL`.
+The Seat Allocator discards incomplete validation frames when the timetable peer disconnects and reopens the FIFO. Results that could not be written to the Student Portal FIFO stay queued for another attempt when a reader reconnects. A result already written to the FIFO is not retransmitted.
+
+Linux `signalfd` handles interrupts outside signal-handler context. The Student Portal refreshes its statistics on `SIGUSR1`, and the Seat Allocator refreshes on `SIGUSR2`. Each worker wakes and joins its two POSIX threads on shutdown or GUI pipe loss. The Seat Allocator gives both threads a 1 MiB stack, uses a semaphore to wake the allocator for work, and protects queues and course state with a mutex. The GUI closes the pipes, signals the workers, and reaps them with `waitpid()` before removing the FIFO directory. A bounded shutdown grace period precedes escalation to `SIGKILL`.
 
 ### Student Portal control frames
 
@@ -51,3 +54,18 @@ The GUI pipes also carry 32-byte frames with magic `B18T`, version 1, a type byt
 | 6 Rejected | Worker → GUI | Unused | Request ID, unused, unused |
 | 7 Notice | Worker → GUI | Frame or channel event code | Unused |
 | 8 Comparison | Worker → GUI | 0 FCFS, 1 SJF | Mean waiting in μs, mean turnaround in μs, throughput in thousandths of a request per second |
+
+### Seat Allocator control frames
+
+Seat control messages use the same layout with magic `B18S`. The worker also sends each completed `B18P` allocation result to the GUI so the Seat Allocator tab can display it while FIFO delivery is pending.
+
+| Type | Flow | Detail | Three numeric fields |
+|---|---|---|---|
+| 1 SetPolicy | GUI → worker | 0 Priority, 1 Round Robin | Unused |
+| 2 Compare | GUI → worker | Unused | Unused |
+| 3 Stats | Worker → GUI | Receiver active, allocator busy, clash peer seen, portal connected (bits 0–3) | Queue size, processed count, allocator stack bytes |
+| 4 CourseStats | Worker → GUI | Unused | Course ID, occupied seats, waiting students |
+| 5 Queued | Worker → GUI | Unused | Request ID, student ID, course ID |
+| 6 Notice | Worker → GUI | Malformed control frame (1), malformed validation (2), unknown course (3), repeated request ID (4), repeated student registration (5), or clash peer disconnected (6) | Request ID when available, unused, unused |
+| 7 Comparison | Worker → GUI | 0 Priority, 1 Round Robin | Mean waiting in μs, mean turnaround in μs, throughput in thousandths of a request per second |
+| 8 OutputStats | Worker → GUI | Unused | Results awaiting FIFO delivery, unused, unused |

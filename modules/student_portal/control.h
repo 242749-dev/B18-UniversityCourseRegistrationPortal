@@ -1,11 +1,7 @@
 #ifndef B18_PORTAL_CONTROL_H
 #define B18_PORTAL_CONTROL_H
 
-#include "ipc/message.h"
-
-#include <algorithm>
-#include <array>
-#include <optional>
+#include "ipc/control_frame.h"
 
 namespace b18::portal {
 
@@ -36,33 +32,12 @@ inline constexpr std::array<std::uint8_t, 5> controlHeader{{'B', '1', '8', 'T', 
 
 inline ipc::Frame encodeControl(const Control& control)
 {
-    ipc::Frame frame{};
-    std::copy(controlHeader.begin(), controlHeader.end(), frame.begin());
-    frame[5] = static_cast<std::uint8_t>(control.type);
-    frame[6] = control.detail;
-    const std::array<std::uint64_t, 3> values{{control.first, control.second, control.third}};
-    for (std::size_t field = 0; field < values.size(); ++field) {
-        for (std::size_t byte = 0; byte < 8; ++byte) {
-            frame[8 + field * 8 + byte] = static_cast<std::uint8_t>(values[field] >> (56 - byte * 8));
-        }
-    }
-    return frame;
+    return ipc::encodeControl(control, controlHeader);
 }
 
 inline std::optional<Control> decodeControl(const ipc::Frame& frame)
 {
-    if (!std::equal(controlHeader.begin(), controlHeader.end(), frame.begin())
-        || frame[7] != 0 || frame[5] < 1 || frame[5] > 8) {
-        return std::nullopt;
-    }
-
-    std::array<std::uint64_t, 3> values{};
-    for (std::size_t field = 0; field < values.size(); ++field) {
-        for (std::size_t byte = 0; byte < 8; ++byte) {
-            values[field] = (values[field] << 8) | frame[8 + field * 8 + byte];
-        }
-    }
-    return Control{static_cast<ControlType>(frame[5]), frame[6], values[0], values[1], values[2]};
+    return ipc::decodeControl<Control>(frame, controlHeader, static_cast<std::uint8_t>(ControlType::Comparison));
 }
 
 } // namespace b18::portal

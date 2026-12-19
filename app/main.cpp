@@ -1,4 +1,5 @@
 #include "portal_tab.h"
+#include "seat_tab.h"
 
 #include <QApplication>
 #include <QLabel>
@@ -56,9 +57,10 @@ int main(int argc, char* argv[])
     window.resize(1200, 740);
 
     auto* tabs = new QTabWidget(&window);
-    tabs->addTab(new b18::portal::PortalTab(tabs), QStringLiteral("Student Portal"));
-    addModuleTab(*tabs, QStringLiteral("Seat Allocator"),
-                 QStringLiteral("Seat allocation and waiting lists · Priority and Round Robin"));
+    auto* portal = new b18::portal::PortalTab(tabs);
+    tabs->addTab(portal, QStringLiteral("Student Portal"));
+    auto* seat = new b18::seat::SeatTab(portal->fifoDirectory(), tabs);
+    tabs->addTab(seat, QStringLiteral("Seat Allocator"));
     addModuleTab(*tabs, QStringLiteral("Timetable Clash Checker"),
                  QStringLiteral("Timetable conflict validation · FIFO and LRU"));
     window.setCentralWidget(tabs);
@@ -81,5 +83,8 @@ int main(int argc, char* argv[])
         });
     }
 
-    return application.exec();
+    const int result = application.exec();
+    // The Student Portal owns the FIFO directory shared by both workers.
+    delete seat;
+    return result;
 }

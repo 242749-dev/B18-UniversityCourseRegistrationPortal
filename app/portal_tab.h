@@ -16,13 +16,14 @@ class QPushButton;
 class QSpinBox;
 class QTableWidget;
 
-namespace b18::portal {
+namespace b18::app { class PerformanceChart; }
 
-class PerformanceChart;
+namespace b18::portal {
 
 class PortalTab : public QWidget {
 public:
     explicit PortalTab(QWidget* parent = nullptr);
+    QString fifoDirectory() const { return process_.pid() > 0 ? process_.fifoDirectory() : QString{}; }
 
 private:
     enum class RequestState { Queued, PendingIntegration, AwaitingAllocation, Completed, Rejected, Waiting, Interrupted };
@@ -56,7 +57,7 @@ private:
     QLabel* counts_;
     QTableWidget* requests_;
     QPlainTextEdit* log_;
-    PerformanceChart* chart_;
+    app::PerformanceChart* chart_;
 };
 
 } // namespace b18::portal

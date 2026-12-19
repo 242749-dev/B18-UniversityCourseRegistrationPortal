@@ -1,21 +1,19 @@
-import errno
 import os
 from pathlib import Path
-import select
 import signal
-import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 
+from ipc_fixture import FORMAT, Frames, open_fifo_writer
+
 WORKER, GUI = sys.argv[1:3]
 del sys.argv[1:3]
 
 REGISTRATION = b"B18P"
 CONTROL = b"B18T"
-FORMAT = struct.Struct(">4sBBBBQQQ")
 SET_POLICY, COMPARE, STATS, SERVICED, FORWARDED, REJECTED, NOTICE, COMPARISON = range(1, 9)
 BAD_GUI, BAD_SEAT, UNKNOWN_RESULT, CLASH_UNAVAILABLE, SEAT_DISCONNECTED, _, _, DUPLICATE = range(1, 9)
 RECEIVER_ACTIVE, SCHEDULER_BUSY = 1, 2
@@ -35,26 +33,6 @@ def command(kind, detail=0):
 
 def is_control(frame, kind, detail=None):
     return frame[0] == CONTROL and frame[2] == kind and (detail is None or frame[3] == detail)
-
-
-class Frames:
-    def __init__(self, descriptor):
-        self.fd = descriptor
-        self.buffer = bytearray()
-
-    def read(self, timeout=3):
-        deadline = time.monotonic() + timeout
-        while len(self.buffer) < FORMAT.size:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not select.select([self.fd], [], [], remaining)[0]:
-                raise AssertionError("Timed out reading a complete frame")
-            data = os.read(self.fd, 4096)
-            if not data:
-                raise AssertionError("Frame stream closed")
-            self.buffer.extend(data)
-        frame = FORMAT.unpack_from(self.buffer)
-        del self.buffer[:FORMAT.size]
-        return frame
 
 
 class PortalHarness:
@@ -106,18 +84,9 @@ class PortalHarness:
         return Frames(fd)
 
     def start_seat_fixture(self):
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            try:
-                fd = os.open(self.seat, os.O_WRONLY | os.O_NONBLOCK)
-            except OSError as error:
-                if error.errno != errno.ENXIO:
-                    raise
-                time.sleep(0.01)
-            else:
-                self.descriptors.add(fd)
-                return fd
-        raise AssertionError("Worker did not open seat FIFO for reading")
+        fd = open_fifo_writer(self.seat)
+        self.descriptors.add(fd)
+        return fd
 
     def close(self, fd):
         self.descriptors.remove(fd)
@@ -264,19 +233,25 @@ class StudentPortalIntegration(unittest.TestCase):
             app = subprocess.Popen([GUI], env=env, start_new_session=True)
             try:
                 deadline = time.monotonic() + 5
-                worker = None
+                expected = {Path(WORKER).name, "b18_seat_worker"}
+                workers = {}
                 while time.monotonic() < deadline and app.poll() is None:
                     children = Path(f"/proc/{app.pid}/task/{app.pid}/children").read_text().split()
-                    if len(children) == 1:
-                        candidate = children[0]
-                        if len(list(Path(f"/proc/{candidate}/task").glob("*"))) == 3:
-                            worker = candidate
-                            break
+                    for candidate in children:
+                        try:
+                            name = Path(os.readlink(f"/proc/{candidate}/exe")).name
+                        except FileNotFoundError:
+                            continue
+                        if name in expected and len(list(Path(f"/proc/{candidate}/task").glob("*"))) == 3:
+                            workers[name] = candidate
+                    if workers.keys() == expected:
+                        break
                     time.sleep(0.02)
-                self.assertIsNotNone(worker, "GUI did not launch a worker with two threads")
+                self.assertEqual(workers.keys(), expected, "GUI did not launch both workers with two threads")
                 os.killpg(app.pid, signal.SIGINT)
                 self.assertEqual(app.wait(timeout=4), 0)
-                self.assertFalse(Path(f"/proc/{worker}").exists(), "Worker was not reaped")
+                for name, pid in workers.items():
+                    self.assertFalse(Path(f"/proc/{pid}").exists(), f"{name} was not reaped")
                 self.assertEqual(list(Path(tmp).glob("b18-portal-*")), [], "FIFO directory leaked")
             finally:
                 if app.poll() is None:

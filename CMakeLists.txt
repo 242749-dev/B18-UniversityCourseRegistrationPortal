@@ -22,13 +22,16 @@ target_link_libraries(b18_portal_scheduling PUBLIC b18_ipc)
 add_executable(b18_portal_worker modules/student_portal/worker.cpp)
 target_link_libraries(b18_portal_worker PRIVATE b18_portal_scheduling Threads::Threads)
 
-add_library(b18_portal_ui app/portal_process.cpp app/portal_tab.cpp)
+add_executable(b18_seat_worker modules/seat_allocator/worker.cpp)
+target_link_libraries(b18_seat_worker PRIVATE b18_ipc Threads::Threads)
+
+add_library(b18_portal_ui app/portal_process.cpp app/portal_tab.cpp app/seat_tab.cpp)
 set_target_properties(b18_portal_ui PROPERTIES AUTOMOC ON)
 target_link_libraries(b18_portal_ui PUBLIC Qt5::Widgets b18_ipc PRIVATE b18_portal_scheduling Threads::Threads)
 
 add_executable(b18_portal app/main.cpp)
 target_link_libraries(b18_portal PRIVATE b18_portal_ui)
-add_dependencies(b18_portal b18_portal_worker)
+add_dependencies(b18_portal b18_portal_worker b18_seat_worker)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -63,8 +66,19 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_BINARY_DIR}/student-portal-performance.png")
     set_tests_properties(portal_widget PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 10)
 
-    add_test(NAME portal_integration COMMAND "${Python3_EXECUTABLE}"
+    add_test(NAME portal_integration COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/portal_integration_test.py"
         "$<TARGET_FILE:b18_portal_worker>" "$<TARGET_FILE:b18_portal>")
     set_tests_properties(portal_integration PROPERTIES TIMEOUT 30)
+
+    add_test(NAME seat_integration COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/seat_integration_test.py" "$<TARGET_FILE:b18_seat_worker>")
+    set_tests_properties(seat_integration PROPERTIES TIMEOUT 30)
+
+    add_executable(b18_seat_widget_test tests/seat_widget_test.cpp)
+    target_include_directories(b18_seat_widget_test PRIVATE app)
+    target_link_libraries(b18_seat_widget_test PRIVATE b18_portal_ui)
+    add_dependencies(b18_seat_widget_test b18_portal_worker b18_seat_worker)
+    add_test(NAME seat_widget COMMAND b18_seat_widget_test "${CMAKE_CURRENT_BINARY_DIR}/seat-performance.png")
+    set_tests_properties(seat_widget PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 10)
 endif()
