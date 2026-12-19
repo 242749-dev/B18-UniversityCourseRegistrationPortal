@@ -105,7 +105,8 @@ int main(int argc, char* argv[])
         if (requests->rowCount() != 11 || !benchmark->isEnabled()
             || !chart->accessibleDescription().contains(QStringLiteral("Priority"))
             || !chart->accessibleDescription().contains(QStringLiteral("Round Robin"))
-            || waitlist->rowCount() != 1 || courses->item(0, 4)->text() != QStringLiteral("1")) {
+            || waitlist->rowCount() != 1 || waitlist->item(0, 2)->text() != QStringLiteral("1")
+            || courses->item(0, 4)->text() != QStringLiteral("1")) {
             return;
         }
 

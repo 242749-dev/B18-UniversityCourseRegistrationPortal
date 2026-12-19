@@ -6,7 +6,7 @@
 namespace b18::seat {
 
 enum class ControlType : std::uint8_t {
-    SetPolicy = 1, Compare, Stats, CourseStats, Queued, Notice, Comparison, OutputStats
+    SetPolicy = 1, Compare, Stats, CourseStats, Queued, Notice, Comparison, OutputStats, WaitlistPosition
 };
 
 enum class Notice : std::uint8_t {
@@ -35,7 +35,7 @@ inline ipc::Frame encodeControl(const Control& control)
 
 inline std::optional<Control> decodeControl(const ipc::Frame& frame)
 {
-    return ipc::decodeControl<Control>(frame, controlHeader, static_cast<std::uint8_t>(ControlType::OutputStats));
+    return ipc::decodeControl<Control>(frame, controlHeader, static_cast<std::uint8_t>(ControlType::WaitlistPosition));
 }
 
 } // namespace b18::seat

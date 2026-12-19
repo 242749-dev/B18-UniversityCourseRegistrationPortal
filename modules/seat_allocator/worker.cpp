@@ -27,9 +27,14 @@ constexpr int fifoRetryMs = 25;
 constexpr std::size_t allocatorStackSize = 1024 * 1024;
 
 struct CourseState {
+    struct Registration {
+        ipc::AllocationStatus status;
+        std::uint64_t position;
+    };
+
     std::uint64_t occupied = 0;
     std::uint64_t waiting = 0;
-    std::unordered_map<std::uint64_t, ipc::AllocationStatus> registrations;
+    std::unordered_map<std::uint64_t, Registration> registrations;
 };
 
 class Worker {
@@ -158,8 +163,13 @@ private:
             if (result != IoResult::WouldBlock) {
                 break;
             }
-            pollfd descriptors[]{{STDOUT_FILENO, POLLOUT, 0}, {stopped_.get(), POLLIN, 0}};
-            if (poll(descriptors, 2, -1) < 0 && errno != EINTR) {
+            pollfd descriptors[]{{STDOUT_FILENO, POLLOUT, 0}, {stopped_.get(), POLLIN, 0},
+                                 {STDIN_FILENO, 0, 0}};
+            // A full output pipe must not hide loss of the GUI input writer.
+            if (poll(descriptors, 3, -1) < 0 && errno != EINTR) {
+                break;
+            }
+            if (descriptors[2].revents) {
                 break;
             }
         }
@@ -396,6 +406,7 @@ private:
         result.type = ipc::MessageType::AllocationResult;
         result.allocation = ipc::AllocationStatus::Skipped;
         bool duplicate = false;
+        std::uint64_t position = 0;
         ipc::Frame frame;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -403,8 +414,10 @@ private:
                 auto& course = seats_[job.course];
                 const bool available = course.occupied < rules[job.course].capacity;
                 const auto status = available ? ipc::AllocationStatus::Allocated : ipc::AllocationStatus::Waitlisted;
-                const auto [registration, inserted] = course.registrations.try_emplace(result.studentId, status);
-                result.allocation = registration->second;
+                const auto [registration, inserted] = course.registrations.try_emplace(
+                    result.studentId, CourseState::Registration{status, available ? 0 : course.waiting + 1});
+                result.allocation = registration->second.status;
+                position = registration->second.position;
                 duplicate = !inserted;
                 if (inserted) {
                     ++(available ? course.occupied : course.waiting);
@@ -418,6 +431,9 @@ private:
         wake(resultsReady_.get());
         if (duplicate) {
             notice(Notice::DuplicateRegistration, result.requestId);
+        }
+        if (position) {
+            send({ControlType::WaitlistPosition, 0, result.requestId, position});
         }
         send(frame);
     }

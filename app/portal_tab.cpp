@@ -65,7 +65,7 @@ PortalTab::PortalTab(QWidget* parent)
 
     chart_->setObjectName(QStringLiteral("portalPerformanceChart"));
     chart_->setAccessibleName(tr("Measured FCFS and SJF benchmark results"));
-    student_->setPlaceholderText(tr("Enter a numeric student ID"));
+    student_->setPlaceholderText(tr("Numeric ID"));
     student_->setObjectName(QStringLiteral("portalStudentId"));
     course_->setObjectName(QStringLiteral("portalCourse"));
     pid_->setObjectName(QStringLiteral("portalWorkerPid"));
@@ -122,6 +122,8 @@ PortalTab::PortalTab(QWidget* parent)
     requests_->setAlternatingRowColors(true);
     requests_->verticalHeader()->hide();
     requests_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    // Bound the work per cell update as registration history grows.
+    requests_->horizontalHeader()->setResizeContentsPrecision(24);
     requests_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
     auto* tablePanel = new QWidget(this);
     auto* tableLayout = new QVBoxLayout(tablePanel);
@@ -186,8 +188,8 @@ PortalTab::PortalTab(QWidget* parent)
 
 void PortalTab::setRunning(bool running)
 {
-    register_->setEnabled(running);
-    batch_->setEnabled(running);
+    register_->setEnabled(running && registrationAvailable_);
+    batch_->setEnabled(running && registrationAvailable_);
     compare_->setEnabled(running);
     refresh_->setEnabled(running);
     policy_->setEnabled(running);
@@ -195,7 +197,7 @@ void PortalTab::setRunning(bool running)
 
 void PortalTab::submit(int count)
 {
-    if (!workerReady_) {
+    if (!workerReady_ || !registrationAvailable_) {
         return;
     }
     bool valid = false;
@@ -239,6 +241,7 @@ void PortalTab::receive(const ipc::Frame& frame)
 {
     if (const auto result = ipc::decode(frame);
         result && result->type == ipc::MessageType::AllocationResult) {
+        emit allocationReceived(frame);
         RequestState state = RequestState::Rejected;
         QString outcome = tr("timetable clash");
         if (result->allocation == ipc::AllocationStatus::Allocated) {
@@ -328,6 +331,10 @@ void PortalTab::setStatus(std::uint64_t requestId, RequestState state)
     };
     auto* item = requests_->item(row->second, 3);
     const auto previous = item->data(Qt::UserRole);
+    if (previous.isValid() && previous.toInt() == static_cast<int>(RequestState::Interrupted)
+        && (state == RequestState::PendingIntegration || state == RequestState::AwaitingAllocation)) {
+        return;
+    }
     if (previous.isValid()) {
         --totals_[previous.toInt()];
     }
@@ -351,13 +358,7 @@ void PortalTab::stopped(int status)
     pid_->setText(tr("%1 (stopped)").arg(workerPid_));
     activity_->setText(tr("Stopped"));
     queue_->setText(QStringLiteral("—"));
-    for (const auto& row : rows_) {
-        const auto state = static_cast<RequestState>(requests_->item(row.second, 3)->data(Qt::UserRole).toInt());
-        if (state == RequestState::Queued || state == RequestState::PendingIntegration
-            || state == RequestState::AwaitingAllocation) {
-            setStatus(row.first, RequestState::Interrupted);
-        }
-    }
+    interruptPending();
 
     if (status >= 0 && WIFSIGNALED(status)) {
         log(tr("Worker terminated by signal %1 and was reaped.").arg(WTERMSIG(status)));
@@ -365,6 +366,29 @@ void PortalTab::stopped(int status)
         log(tr("Worker exited with code %1 and was reaped.").arg(WEXITSTATUS(status)));
     } else {
         log(tr("The worker is no longer running."));
+    }
+}
+
+void PortalTab::registrationUnavailable()
+{
+    if (!registrationAvailable_) {
+        return;
+    }
+    registrationAvailable_ = false;
+    register_->setEnabled(false);
+    batch_->setEnabled(false);
+    interruptPending();
+    log(tr("A registration worker stopped. Restart the portal to resume registration."));
+}
+
+void PortalTab::interruptPending()
+{
+    for (const auto& row : rows_) {
+        const auto state = static_cast<RequestState>(requests_->item(row.second, 3)->data(Qt::UserRole).toInt());
+        if (state == RequestState::Queued || state == RequestState::PendingIntegration
+            || state == RequestState::AwaitingAllocation) {
+            setStatus(row.first, RequestState::Interrupted);
+        }
     }
 }
 

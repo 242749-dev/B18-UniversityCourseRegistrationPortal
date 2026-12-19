@@ -122,7 +122,9 @@ void WorkerProcess::refresh()
 
 void WorkerProcess::drain()
 {
-    for (int count = 0; count < 128 && input_; ++count) {
+    // A live worker gets a bounded turn in the Qt event loop. After waitpid,
+    // drain all remaining frames before closing the pipe and reporting exit.
+    for (int count = 0; input_ && (pid_ < 0 || count < 128); ++count) {
         const auto result = reader_.next(input_.get());
         if (result == IoResult::WouldBlock) {
             return;
