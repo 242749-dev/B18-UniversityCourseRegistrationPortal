@@ -28,11 +28,12 @@ The codec rejects unknown headers, message types, and status combinations, as we
 |---|---|---|
 | Unnamed pipes | GUI ↔ Student Portal | RegistrationRequest, AllocationResult, and portal control frames |
 | Unnamed pipes | GUI ↔ Seat Allocator | AllocationResult and seat control frames |
+| Unnamed pipes | GUI ↔ Timetable Clash Checker | ValidationResult, AllocationResult and clash control frames |
 | `portal_to_clash` | Student Portal → Timetable Clash Checker | RegistrationRequest |
 | `clash_to_seat` | Timetable Clash Checker → Seat Allocator | ValidationResult |
 | `seat_to_portal` | Seat Allocator → Student Portal | AllocationResult |
 
-The GUI creates all three FIFOs in a private per-run directory printed in the Student Portal event log. It starts `b18_portal_worker` and `b18_seat_worker` with `fork()` and `execv()`. Each worker has a separate pair of unnamed pipes for stdin and stdout. Unused pipe descriptors are close-on-exec or closed after fork. Integration tests provide a timetable validation peer.
+The GUI creates all three FIFOs in a private per-run directory printed in the Student Portal event log. It starts `b18_portal_worker`, `b18_clash_worker` and `b18_seat_worker` with `fork()` and `execv()`. Each worker has a separate pair of unnamed pipes for stdin and stdout. Unused pipe descriptors are close-on-exec or closed after fork. The GUI relays seat outcomes to the clash worker to settle provisional reservations by matching all three IDs.
 
 The Student Portal retries unsent requests when a clash reader is unavailable. Once a request is written, the portal waits for a matching result and does not retransmit it. Seat input can reconnect after EOF. The portal discards a partial frame at disconnect and ignores full frames with invalid contents, wrong message types, mismatched IDs, or duplicate results. Each FIFO has one expected producer writing an entire frame atomically.
 
@@ -69,3 +70,15 @@ Seat control messages use the same layout with magic `B18S`. The worker also sen
 | 6 Notice | Worker → GUI | Malformed control frame (1), malformed validation (2), unknown course (3), repeated request ID (4), repeated student registration (5), or clash peer disconnected (6) | Request ID when available, unused, unused |
 | 7 Comparison | Worker → GUI | 0 Priority, 1 Round Robin | Mean waiting in μs, mean turnaround in μs, throughput in thousandths of a request per second |
 | 8 OutputStats | Worker → GUI | Unused | Results awaiting FIFO delivery, unused, unused |
+
+### Timetable Clash Checker control frames
+
+The unnamed pipes use the same 32-byte control layout with magic `B18C` and version 1. Only the GUI sends SetPolicy. The receiver retries disconnected FIFOs, discards partial requests at EOF and keeps complete unsent validations in order. A semaphore wakes the validator, whose POSIX stack is 1 MiB. The main thread consumes SIGINT and periodic SIGALRM through signalfd.
+
+| Type | Detail | Three unsigned fields |
+|---|---|---|
+| 1 SetPolicy | 0 FIFO, 1 LRU | All zero |
+| 2 Stats | Active policy | Hits, misses, simulated faults |
+| 3 Activity | Bits 1 receiver running, 2 validator has work, 4 seat connected | Validated count, pending deliveries, validator stack bytes |
+| 4 Conflict | Zero | Request ID, conflicting course ID, zero. Precedes the corresponding validation on the GUI pipe |
+| 5 Invalid | Zero | All zero |

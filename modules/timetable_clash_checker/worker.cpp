@@ -1,0 +1,222 @@
+#include "control.h"
+#include "timetable.h"
+#include "ipc/pipe_channel.h"
+
+#include <atomic>
+#include <csignal>
+#include <deque>
+#include <fcntl.h>
+#include <mutex>
+#include <poll.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <string>
+#include <sys/signalfd.h>
+#include <unordered_set>
+
+namespace b18::clash {
+
+using ipc::FileDescriptor;
+using ipc::IoResult;
+
+class Worker {
+public:
+    explicit Worker(std::string directory)
+        : input_(directory + "/portal_to_clash"), output_(directory + "/clash_to_seat") {}
+
+    int run()
+    {
+        sigset_t mask;
+        sigemptyset(&mask);
+        sigaddset(&mask, SIGINT);
+        sigaddset(&mask, SIGALRM);
+        if (pthread_sigmask(SIG_BLOCK, &mask, nullptr) || signal(SIGPIPE, SIG_IGN) == SIG_ERR
+            || !nonblocking(STDIN_FILENO) || !nonblocking(STDOUT_FILENO)) {
+            return 1;
+        }
+        FileDescriptor signals(signalfd(-1, &mask, SFD_CLOEXEC));
+        if (!signals || sem_init(&pending_, 0, 0)) {
+            return 1;
+        }
+        pthread_t validator, receiver;
+        pthread_attr_t attr;
+        bool started = false;
+        if (pthread_attr_init(&attr) == 0) {
+            started = pthread_attr_setstacksize(&attr, 1024 * 1024) == 0
+                && pthread_create(&validator, &attr, [](void* ptr) -> void* {
+                    static_cast<Worker*>(ptr)->validate();
+                    return nullptr;
+                }, this) == 0;
+            pthread_attr_destroy(&attr);
+        }
+        const bool running = started && pthread_create(&receiver, nullptr, [](void* ptr) -> void* {
+            static_cast<Worker*>(ptr)->receive();
+            return nullptr;
+        }, this) == 0;
+        if (running) {
+            alarm(1);
+            pollfd event{signals.get(), POLLIN, 0};
+            while (!stop_) {
+                const int count = poll(&event, 1, 50);
+                if (count < 0 && errno != EINTR) break;
+                if (count <= 0) continue;
+                signalfd_siginfo info{};
+                if (read(signals.get(), &info, sizeof(info)) != sizeof(info) || info.ssi_signo == SIGINT) break;
+                report_ = true;
+                alarm(1);
+            }
+            alarm(0);
+        }
+        stop_ = true;
+        sem_post(&pending_);
+        if (running) pthread_join(receiver, nullptr);
+        if (started) pthread_join(validator, nullptr);
+        sem_destroy(&pending_);
+        return running ? 0 : 1;
+    }
+
+private:
+    static bool nonblocking(int fd)
+    {
+        const int flags = fcntl(fd, F_GETFL);
+        return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+    }
+
+    void validate()
+    {
+        pthread_attr_t attr;
+        if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pthread_attr_getstacksize(&attr, &stack_);
+            pthread_attr_destroy(&attr);
+        }
+        while (!stop_) {
+            if (sem_wait(&pending_) != 0) {
+                if (errno == EINTR) continue;
+                stop_ = true;
+                break;
+            }
+            if (stop_) break;
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto request = jobs_.front();
+            jobs_.pop_front();
+            const auto conflict = timetable_.reserve(request);
+            request.type = ipc::MessageType::ValidationResult;
+            request.validation = conflict ? ipc::ValidationStatus::Clash : ipc::ValidationStatus::Clear;
+            if (conflict) {
+                gui_.push_back(encodeControl({Type::Conflict, 0, request.requestId, conflict}));
+            }
+            const auto frame = *ipc::encode(request);
+            gui_.push_back(frame);
+            results_.push_back(frame);
+            ++validated_;
+            report_ = true;
+        }
+    }
+
+    void accept(const ipc::Frame& frame, bool fromGui)
+    {
+        const auto msg = ipc::decode(frame);
+        if (fromGui) {
+            const auto command = decodeControl(frame);
+            if (command && command->type == Type::SetPolicy && command->detail <= 1
+                && !command->first && !command->second && !command->third) {
+                policy_ = command->detail;
+                timetable_.resetCache(static_cast<Policy>(policy_));
+                report_ = true;
+                return;
+            }
+            if (msg && msg->type == ipc::MessageType::AllocationResult) {
+                timetable_.settle(*msg);
+                return;
+            }
+        } else if (msg && msg->type == ipc::MessageType::RegistrationRequest
+                   && indexOf(msg->courseId) < courses.size() && seen_.insert(msg->requestId).second) {
+            jobs_.push_back(*msg);
+            sem_post(&pending_);
+            return;
+        }
+        gui_.push_back(encodeControl({Type::Invalid}));
+    }
+
+    bool drain(int fd, ipc::FrameReader& reader, bool fromGui)
+    {
+        for (int i = 0; i < 64; ++i) {
+            const auto status = reader.next(fd);
+            if (status == IoResult::WouldBlock) return true;
+            if (status != IoResult::FrameReady) {
+                if (status == IoResult::Truncated) gui_.push_back(encodeControl({Type::Invalid}));
+                return false;
+            }
+            accept(reader.frame(), fromGui);
+        }
+        return true;
+    }
+
+    static bool flush(int fd, std::deque<ipc::Frame>& queue)
+    {
+        for (int i = 0; i < 128 && !queue.empty(); ++i) {
+            const auto status = ipc::writeFrame(fd, queue.front());
+            if (status == IoResult::WouldBlock) return true;
+            if (status != IoResult::FrameReady) return false;
+            queue.pop_front();
+        }
+        return true;
+    }
+
+    void receive()
+    {
+        FileDescriptor portal, seat;
+        ipc::FrameReader controls, requests;
+        // Stop consuming the portal FIFO when either destination falls behind.
+        // Keep polling the control pipe so shutdown and seat feedback still work.
+        bool pausePortal = false;
+        while (!stop_) {
+            if (!portal) portal.reset(open(input_.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+            if (!seat) seat.reset(open(output_.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC));
+            pollfd channels[]{{STDIN_FILENO, POLLIN, 0}, {STDOUT_FILENO, 0, 0},
+                              {pausePortal ? -1 : portal.get(), POLLIN, 0}, {seat.get(), 0, 0}};
+            if (poll(channels, 4, 10) < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (channels[1].revents || (channels[0].revents && !drain(0, controls, true))) break;
+            if (channels[2].revents && !drain(portal.get(), requests, false)) {
+                portal.reset();
+                requests.reset();
+            }
+            if (seat && (channels[3].revents || !flush(seat.get(), results_))) seat.reset();
+            if (gui_.size() < 1024 && report_.exchange(false)) {
+                const auto stats = timetable_.metrics();
+                gui_.push_back(encodeControl({Type::Stats, policy_, stats.hits, stats.misses, stats.faults()}));
+                std::uint8_t flags = Receiving;
+                if (!jobs_.empty()) flags |= Validating;
+                if (seat) flags |= Connected;
+                gui_.push_back(encodeControl({Type::Activity, flags, validated_, results_.size(), stack_}));
+            }
+            if (!flush(STDOUT_FILENO, gui_)) break;
+            pausePortal = results_.size() + jobs_.size() >= 1024 || gui_.size() >= 1024;
+        }
+        stop_ = true;
+    }
+
+    std::string input_, output_;
+    std::atomic<bool> stop_{false}, report_{true};
+    std::mutex mutex_;
+    sem_t pending_{};
+    Timetable timetable_;
+    std::deque<ipc::Message> jobs_;
+    std::deque<ipc::Frame> results_, gui_;
+    std::unordered_set<Id> seen_;
+    std::uint8_t policy_ = 0;
+    Id validated_ = 0;
+    std::size_t stack_ = 0;
+};
+
+} // namespace b18::clash
+
+int main(int argc, char** argv)
+{
+    return argc == 2 ? b18::clash::Worker(argv[1]).run() : 2;
+}

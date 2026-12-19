@@ -216,6 +216,7 @@ void SeatTab::receive(const ipc::Frame& frame)
 {
     if (const auto result = ipc::decode(frame); result && result->type == ipc::MessageType::AllocationResult) {
         showOutcome(*result);
+        emit allocationReceived(frame);
         return;
     }
     const auto event = decodeControl(frame);

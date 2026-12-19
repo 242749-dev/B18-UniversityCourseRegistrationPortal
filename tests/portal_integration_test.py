@@ -233,7 +233,7 @@ class StudentPortalIntegration(unittest.TestCase):
             app = subprocess.Popen([GUI], env=env, start_new_session=True)
             try:
                 deadline = time.monotonic() + 5
-                expected = {Path(WORKER).name, "b18_seat_worker"}
+                expected = {Path(WORKER).name, "b18_seat_worker", "b18_clash_worker"}
                 workers = {}
                 while time.monotonic() < deadline and app.poll() is None:
                     children = Path(f"/proc/{app.pid}/task/{app.pid}/children").read_text().split()
@@ -247,7 +247,7 @@ class StudentPortalIntegration(unittest.TestCase):
                     if workers.keys() == expected:
                         break
                     time.sleep(0.02)
-                self.assertEqual(workers.keys(), expected, "GUI did not launch both workers with two threads")
+                self.assertEqual(workers.keys(), expected, "GUI did not launch all workers with two threads")
                 os.killpg(app.pid, signal.SIGINT)
                 self.assertEqual(app.wait(timeout=4), 0)
                 for name, pid in workers.items():

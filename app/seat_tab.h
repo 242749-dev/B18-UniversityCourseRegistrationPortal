@@ -17,8 +17,12 @@ namespace b18::app { class PerformanceChart; }
 namespace b18::seat {
 
 class SeatTab : public QWidget {
+    Q_OBJECT
 public:
     explicit SeatTab(const QString& fifoDirectory, QWidget* parent = nullptr);
+
+signals:
+    void allocationReceived(const b18::ipc::Frame& frame);
 
 private:
     void receive(const ipc::Frame& frame);
