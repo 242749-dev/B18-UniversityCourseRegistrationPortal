@@ -4,7 +4,7 @@
 
 namespace b18::clash {
 
-enum class Type : std::uint8_t { SetPolicy = 1, Stats, Activity, Conflict, Invalid };
+enum class Type : std::uint8_t { SetPolicy = 1, Stats, Activity, Conflict, Invalid, Backlog };
 enum Activity : std::uint8_t { Receiving = 1, Validating = 2, Connected = 4 };
 
 struct Control {
@@ -22,7 +22,7 @@ inline ipc::Frame encodeControl(Control control)
 
 inline std::optional<Control> decodeControl(const ipc::Frame& frame)
 {
-    return ipc::decodeControl<Control>(frame, header, static_cast<std::uint8_t>(Type::Invalid));
+    return ipc::decodeControl<Control>(frame, header, static_cast<std::uint8_t>(Type::Backlog));
 }
 
 } // namespace b18::clash

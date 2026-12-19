@@ -56,7 +56,7 @@ QString courseName(std::uint64_t id)
 
 } // namespace
 
-SeatTab::SeatTab(const QString& fifoDirectory, QWidget* parent)
+SeatTab::SeatTab(const QString& fifoDirectory, QWidget* parent, app::WorkerGroup* group)
     : QWidget(parent), process_(QStringLiteral("b18_seat_worker"), SIGUSR2, [](const ipc::Frame& frame) {
           const auto event = decodeControl(frame);
           return event && event->type == ControlType::Stats;
@@ -172,7 +172,7 @@ SeatTab::SeatTab(const QString& fifoDirectory, QWidget* parent)
     updates->start(300);
 
     setRunning(false);
-    if (!fifoDirectory.isEmpty() && process_.start()) {
+    if (!fifoDirectory.isEmpty() && process_.start(group, app::WorkerRole::Seat)) {
         pid_->setText(QString::number(process_.pid()));
     } else {
         pid_->setText(tr("Unavailable"));
@@ -239,6 +239,7 @@ void SeatTab::receive(const ipc::Frame& frame)
         activity_->setText(tr("Receiver %1 · Allocator %2 · %3 KiB stack")
             .arg(flags & ReceiverActive ? tr("active") : tr("idle"),
                  flags & AllocatorBusy ? tr("busy") : tr("idle"), amount(event->third / 1024)));
+        emit allocationProgress(event->second, event->first);
         queue_->setText(tr("%1 pending · %2 processed").arg(amount(event->first), amount(event->second)));
         deliveries_->setToolTip(flags & PortalConnected ? tr("Student Portal reader connected")
                                                          : tr("Waiting for the Student Portal reader"));

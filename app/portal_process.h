@@ -2,6 +2,7 @@
 #define B18_APP_PORTAL_PROCESS_H
 
 #include "ipc/pipe_channel.h"
+#include "worker_group.h"
 
 #include <QObject>
 #include <QTemporaryDir>
@@ -25,7 +26,7 @@ public:
                   const QString& directory = {}, QObject* parent = nullptr);
     ~WorkerProcess() override;
 
-    bool start();
+    bool start(WorkerGroup* group = nullptr, WorkerRole role = WorkerRole::Portal);
     bool submit(const ipc::Frame& frame);
     void refresh();
     pid_t pid() const { return pid_; }
@@ -56,6 +57,9 @@ private:
     QSocketNotifier* readNotifier_ = nullptr;
     QSocketNotifier* writeNotifier_ = nullptr;
     QTimer reaper_;
+    WorkerGroup* group_ = nullptr;
+    WorkerRole role_ = WorkerRole::Portal;
+    bool paused_ = false;
     bool ready_ = false;
     pid_t pid_ = -1;
 };

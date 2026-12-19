@@ -194,6 +194,7 @@ private:
                 if (!jobs_.empty()) flags |= Validating;
                 if (seat) flags |= Connected;
                 gui_.push_back(encodeControl({Type::Activity, flags, validated_, results_.size(), stack_}));
+                gui_.push_back(encodeControl({Type::Backlog, 0, validated_, jobs_.size(), results_.size()}));
             }
             if (!flush(STDOUT_FILENO, gui_)) break;
             pausePortal = results_.size() + jobs_.size() >= 1024 || gui_.size() >= 1024;

@@ -81,7 +81,7 @@ private:
 
 } // namespace
 
-ClashTab::ClashTab(const QString& directory, QWidget* parent)
+ClashTab::ClashTab(const QString& directory, QWidget* parent, app::WorkerGroup* group)
     : QWidget(parent), process_("b18_clash_worker", SIGALRM, [](const ipc::Frame& frame) {
           const auto event = decodeControl(frame);
           return event && event->type == Type::Stats;
@@ -161,7 +161,7 @@ ClashTab::ClashTab(const QString& directory, QWidget* parent)
         status_->setText(tr("Validation worker stopped. Restart the portal to resume registration."));
         emit workerStopped();
     });
-    if (!directory.isEmpty() && process_.start()) {
+    if (!directory.isEmpty() && process_.start(group, app::WorkerRole::Clash)) {
         pid->setText(QString::number(process_.pid()));
     } else {
         pid->setText(tr("Unavailable"));
@@ -197,6 +197,9 @@ void ClashTab::receive(const ipc::Frame& frame)
         break;
     case Type::Invalid:
         status_->setText(tr("Ignored an invalid or duplicate request."));
+        break;
+    case Type::Backlog:
+        emit validationProgress(event->first, event->second, event->third);
         break;
     case Type::SetPolicy:
         break;

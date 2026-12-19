@@ -28,7 +28,9 @@ target_link_libraries(b18_seat_worker PRIVATE b18_ipc Threads::Threads)
 add_executable(b18_clash_worker modules/timetable_clash_checker/worker.cpp)
 target_link_libraries(b18_clash_worker PRIVATE b18_ipc Threads::Threads)
 
-add_library(b18_portal_ui app/clash_tab.cpp app/portal_process.cpp app/portal_tab.cpp app/seat_tab.cpp)
+add_library(b18_portal_ui
+    app/clash_tab.cpp app/portal_process.cpp app/portal_tab.cpp app/seat_tab.cpp
+    app/registration_surge.cpp app/registration_window.cpp app/worker_group.cpp)
 set_target_properties(b18_portal_ui PROPERTIES AUTOMOC ON)
 target_link_libraries(b18_portal_ui PUBLIC Qt5::Widgets b18_ipc PRIVATE b18_portal_scheduling Threads::Threads)
 
@@ -112,4 +114,18 @@ if(BUILD_TESTING)
     add_test(NAME worker_shutdown COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_shutdown_test.py" ${B18_WORKERS})
     set_tests_properties(worker_shutdown PROPERTIES TIMEOUT 20)
+
+    add_executable(b18_registration_surge_test tests/registration_surge_test.cpp)
+    target_include_directories(b18_registration_surge_test PRIVATE app modules)
+    target_link_libraries(b18_registration_surge_test PRIVATE b18_portal_ui)
+    add_dependencies(b18_registration_surge_test b18_portal_worker b18_clash_worker b18_seat_worker)
+    foreach(scenario IN ITEMS 100 500 1000 close failure)
+        add_test(NAME registration_surge_${scenario} COMMAND b18_registration_surge_test ${scenario})
+        set_tests_properties(registration_surge_${scenario} PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 110)
+    endforeach()
+
+    add_test(NAME worker_group_ctrl_c COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/process_group_interrupt_test.py" "$<TARGET_FILE:b18_portal>")
+    set_tests_properties(worker_group_ctrl_c PROPERTIES TIMEOUT 15)
 endif()

@@ -2,6 +2,7 @@
 
 #include "performance_chart.h"
 
+#include "course_catalog.h"
 #include "student_portal/control.h"
 #include "student_portal/scheduling.h"
 
@@ -40,7 +41,7 @@ QString measured(std::uint64_t value)
 
 } // namespace
 
-PortalTab::PortalTab(QWidget* parent)
+PortalTab::PortalTab(QWidget* parent, app::WorkerGroup* group)
     : QWidget(parent), student_(new QLineEdit(this)), course_(new QComboBox(this)),
       policy_(new QComboBox(this)), batchSize_(new QSpinBox(this)),
       register_(new QPushButton(tr("Submit request"), this)),
@@ -177,7 +178,7 @@ PortalTab::PortalTab(QWidget* parent)
 
     updateCounts();
     setRunning(false);
-    if (process_.start()) {
+    if (process_.start(group, app::WorkerRole::Portal)) {
         workerPid_ = process_.pid();
         pid_->setText(QString::number(workerPid_));
         log(tr("Started worker PID %1. IPC directory: %2").arg(workerPid_).arg(process_.fifoDirectory()));
@@ -188,16 +189,16 @@ PortalTab::PortalTab(QWidget* parent)
 
 void PortalTab::setRunning(bool running)
 {
-    register_->setEnabled(running && registrationAvailable_);
-    batch_->setEnabled(running && registrationAvailable_);
-    compare_->setEnabled(running);
-    refresh_->setEnabled(running);
-    policy_->setEnabled(running);
+    register_->setEnabled(canRegister());
+    batch_->setEnabled(canRegister());
+    compare_->setEnabled(running && !closing_);
+    refresh_->setEnabled(running && !closing_);
+    policy_->setEnabled(running && !closing_);
 }
 
 void PortalTab::submit(int count)
 {
-    if (!workerReady_ || !registrationAvailable_) {
+    if (!canRegister()) {
         return;
     }
     bool valid = false;
@@ -211,22 +212,7 @@ void PortalTab::submit(int count)
     const auto courseId = course_->currentData().toULongLong();
     int submitted = 0;
     for (int index = 0; index < count; ++index) {
-        const ipc::Message request{ipc::MessageType::RegistrationRequest, ipc::ValidationStatus::Pending,
-                                   ipc::AllocationStatus::Pending, nextRequest_++, studentId, courseId};
-        const int row = requests_->rowCount();
-        requests_->insertRow(row);
-        rows_.emplace(request.requestId, row);
-        requests_->setItem(row, 0, new QTableWidgetItem(amount(request.requestId)));
-        requests_->setItem(row, 1, new QTableWidgetItem(amount(studentId)));
-        requests_->setItem(row, 2, new QTableWidgetItem(course_->currentText().section(QStringLiteral(" · "), 0, 0)));
-        requests_->setItem(row, 3, new QTableWidgetItem);
-        requests_->setItem(row, 4, new QTableWidgetItem(QStringLiteral("—")));
-        requests_->setItem(row, 5, new QTableWidgetItem(QStringLiteral("—")));
-        setStatus(request.requestId, RequestState::Queued);
-
-        const auto frame = ipc::encode(request);
-        if (!frame || !process_.submit(*frame)) {
-            setStatus(request.requestId, RequestState::Interrupted);
+        if (!submitRegistration(studentId, courseId)) {
             break;
         }
         ++submitted;
@@ -235,6 +221,39 @@ void PortalTab::submit(int count)
         log(tr("Submitted %n registration request(s).", nullptr, submitted));
         requests_->scrollToBottom();
     }
+}
+
+std::uint64_t PortalTab::submitRegistration(std::uint64_t studentId, std::uint64_t courseId)
+{
+    const auto course = std::find_if(courses.begin(), courses.end(), [courseId](const Course& entry) {
+        return entry.id == courseId;
+    });
+    if (!canRegister() || studentId == 0 || course == courses.end()) {
+        return 0;
+    }
+    const ipc::Message request{ipc::MessageType::RegistrationRequest, ipc::ValidationStatus::Pending,
+                               ipc::AllocationStatus::Pending, nextRequest_++, studentId, courseId};
+    const auto frame = ipc::encode(request);
+    if (!frame || !process_.submit(*frame)) {
+        return 0;
+    }
+    const int row = requests_->rowCount();
+    requests_->insertRow(row);
+    rows_.emplace(request.requestId, row);
+    requests_->setItem(row, 0, new QTableWidgetItem(amount(request.requestId)));
+    requests_->setItem(row, 1, new QTableWidgetItem(amount(studentId)));
+    requests_->setItem(row, 2, new QTableWidgetItem(QString::fromUtf8(course->name).section(QStringLiteral(" · "), 0, 0)));
+    requests_->setItem(row, 3, new QTableWidgetItem);
+    requests_->setItem(row, 4, new QTableWidgetItem(QStringLiteral("—")));
+    requests_->setItem(row, 5, new QTableWidgetItem(QStringLiteral("—")));
+    setStatus(request.requestId, RequestState::Queued);
+    return request.requestId;
+}
+
+void PortalTab::finishSubmitting()
+{
+    closing_ = true;
+    setRunning(workerReady_);
 }
 
 void PortalTab::receive(const ipc::Frame& frame)
@@ -266,6 +285,7 @@ void PortalTab::receive(const ipc::Frame& frame)
         if (!workerReady_) {
             workerReady_ = true;
             setRunning(true);
+            emit registrationAvailabilityChanged();
         }
         queue_->setText(tr("%1 queued · %2 serviced").arg(amount(event->first), amount(event->second)));
         activity_->setText((event->detail & SchedulerBusy)
@@ -295,7 +315,7 @@ void PortalTab::receive(const ipc::Frame& frame)
             log(tr("%1 benchmark: %2 ms mean wait, %3 ms mean turnaround, %4 requests/s.")
                 .arg(event->detail == 0 ? QStringLiteral("FCFS") : QStringLiteral("SJF"),
                      measured(event->first), measured(event->second), measured(event->third)));
-            if (event->detail == static_cast<std::uint8_t>(Policy::Sjf)) {
+            if (!closing_ && event->detail == static_cast<std::uint8_t>(Policy::Sjf)) {
                 compare_->setEnabled(true);
             }
         }
@@ -331,8 +351,7 @@ void PortalTab::setStatus(std::uint64_t requestId, RequestState state)
     };
     auto* item = requests_->item(row->second, 3);
     const auto previous = item->data(Qt::UserRole);
-    if (previous.isValid() && previous.toInt() == static_cast<int>(RequestState::Interrupted)
-        && (state == RequestState::PendingIntegration || state == RequestState::AwaitingAllocation)) {
+    if (previous.isValid() && previous.toInt() >= static_cast<int>(RequestState::Completed)) {
         return;
     }
     if (previous.isValid()) {
@@ -342,12 +361,15 @@ void PortalTab::setStatus(std::uint64_t requestId, RequestState state)
     item->setData(Qt::UserRole, static_cast<int>(state));
     item->setText(names[static_cast<std::size_t>(state)]);
     updateCounts();
+    if (state >= RequestState::Completed) {
+        emit registrationFinished(requestId, state == RequestState::Interrupted);
+    }
 }
 
 void PortalTab::updateCounts()
 {
     counts_->setText(tr("Pending %1   Completed %2   Rejected %3   Waiting %4   Interrupted %5")
-        .arg(totals_[0] + totals_[1] + totals_[2]).arg(totals_[3]).arg(totals_[4])
+        .arg(pendingRegistrations()).arg(totals_[3]).arg(totals_[4])
         .arg(totals_[5]).arg(totals_[6]));
 }
 
@@ -378,6 +400,7 @@ void PortalTab::registrationUnavailable()
     register_->setEnabled(false);
     batch_->setEnabled(false);
     interruptPending();
+    emit registrationAvailabilityChanged();
     log(tr("A registration worker stopped. Restart the portal to resume registration."));
 }
 

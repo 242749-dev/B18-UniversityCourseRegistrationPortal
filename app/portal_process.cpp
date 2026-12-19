@@ -36,9 +36,9 @@ WorkerProcess::~WorkerProcess()
     stop();
 }
 
-bool WorkerProcess::start()
+bool WorkerProcess::start(WorkerGroup* group, WorkerRole role)
 {
-    if (pid_ > 0) {
+    if (pid_ > 0 || (group && group->members()[static_cast<int>(role)].pid > 0)) {
         return false;
     }
     if (ownedDirectory_) {
@@ -76,8 +76,12 @@ bool WorkerProcess::start()
     const int childReadFd = childInput.get();
     const int childWriteFd = childOutput.get();
 
+    const pid_t groupId = group ? group->id() : -1;
     pid_ = fork();
     if (pid_ == 0) {
+        if (group && setpgid(0, groupId > 0 ? groupId : 0) != 0) {
+            _exit(126);
+        }
         if (dup2(childReadFd, STDIN_FILENO) < 0 || dup2(childWriteFd, STDOUT_FILENO) < 0
             || fcntl(STDIN_FILENO, F_SETFD, 0) < 0 || fcntl(STDOUT_FILENO, F_SETFD, 0) < 0) {
             _exit(126);
@@ -88,6 +92,21 @@ bool WorkerProcess::start()
     if (pid_ < 0) {
         emit channelError(tr("Could not fork %1.").arg(executable_));
         return false;
+    }
+
+    paused_ = false;
+    if (group) {
+        const pid_t target = groupId > 0 ? groupId : pid_;
+        // The child also calls setpgid before exec. If exec won the race,
+        // the parent can verify the membership the child already established.
+        if ((setpgid(pid_, target) != 0 && errno != EACCES) || getpgid(pid_) != target) {
+            stop();
+            emit channelError(tr("Could not place %1 in the worker process group.").arg(executable_));
+            return false;
+        }
+        group_ = group;
+        role_ = role;
+        group_->joined(role_, pid_);
     }
 
     childInput.reset();
@@ -115,7 +134,7 @@ bool WorkerProcess::submit(const ipc::Frame& frame)
 
 void WorkerProcess::refresh()
 {
-    if (ready_ && pid_ > 0) {
+    if (ready_ && !paused_ && pid_ > 0) {
         kill(pid_, refreshSignal_);
     }
 }
@@ -137,8 +156,11 @@ void WorkerProcess::drain()
             closeOutput();
             return;
         }
-        if (readyFrame_(reader_.frame())) {
+        if (pid_ > 0 && !ready_ && readyFrame_(reader_.frame())) {
             ready_ = true;
+            if (group_) {
+                group_->ready(role_);
+            }
         }
         emit frameReceived(reader_.frame());
     }
@@ -170,13 +192,23 @@ void WorkerProcess::reap()
         return;
     }
     int status = 0;
-    const pid_t result = waitpid(pid_, &status, WNOHANG);
+    const pid_t result = waitpid(pid_, &status, WNOHANG | WUNTRACED | WCONTINUED);
+    if (result == pid_ && (WIFSTOPPED(status) || WIFCONTINUED(status))) {
+        paused_ = WIFSTOPPED(status);
+        if (group_) {
+            group_->observed(role_, status);
+        }
+        return;
+    }
     if (result == pid_ || (result < 0 && errno == ECHILD)) {
         pid_ = -1;
         reaper_.stop();
         drain();
         closeInput();
         closeOutput();
+        if (group_) {
+            group_->departed(role_);
+        }
         emit exited(result < 0 ? -1 : status);
     }
 }
@@ -208,12 +240,16 @@ void WorkerProcess::stop()
         return;
     }
 
+    kill(pid_, SIGCONT);
     kill(pid_, SIGINT);
     int status;
     for (int attempt = 0; attempt < 50; ++attempt) {
         const auto result = waitpid(pid_, &status, WNOHANG);
         if (result == pid_ || (result < 0 && errno != EINTR)) {
             pid_ = -1;
+            if (group_) {
+                group_->departed(role_);
+            }
             return;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -223,6 +259,9 @@ void WorkerProcess::stop()
     while (waitpid(pid_, &status, 0) < 0 && errno == EINTR) {
     }
     pid_ = -1;
+    if (group_) {
+        group_->departed(role_);
+    }
 }
 
 } // namespace b18::app

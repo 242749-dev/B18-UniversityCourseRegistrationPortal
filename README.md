@@ -43,11 +43,21 @@ The live FIFO or LRU cache holds three student schedules. Switching policies res
 
 Run the full suite sequentially with `(cd build && ctest --output-on-failure)` or in parallel with `(cd build && ctest -j 11 --output-on-failure)`. Add `-R 'system_integration|worker_shutdown'` to select the new checks. The three pipeline tests send 100, 500 and 1000 registrations through all real workers. Each run uses four equal course cohorts followed by overlapping requests and a repeat waitlist request. The checks compare request IDs and fields at each stage, allocations against capacity, course waitlist positions, and the allocator's reported totals. The shutdown check forces output backpressure and verifies clean exit on input loss, output loss and SIGINT.
 
+## Registration Surge
+
+Open **Registration Surge**, choose 1–1,000 requests, and select **Start surge**. The panel creates distinct synthetic student IDs and cycles through the four courses. Requests enter the usual Student Portal queue and appear in its history. **Stop generating requests** stops future submissions. Requests already in flight stay in the pipeline.
+
+The panel shows each worker PID, the shared process group ID, and the number of submitted, resolved, and interrupted requests. **Pause workers** and **Resume workers** control all three verified members of the group. Closing the window or pressing Ctrl+C stops generation, resumes the workers, and drains submitted requests before cleanup. A worker exit interrupts outstanding work and disables further submissions for the session.
+
+The live metric signals for later phases are `SeatTab::allocationProgress(processed, pending)` and `ClashTab::validationProgress(checked, pendingValidation, pendingDelivery)`. The processed and checked counters are cumulative within the worker session. The pending values are queue sizes sampled by each worker.
+
+Run the Phase 7A regressions with `(cd build && ctest --output-on-failure -R 'registration_surge|worker_group_ctrl_c')`.
+
 ## Directory layout
 
 | Path | Responsibility |
 |---|---|
-| `app/` | Shared Qt main window, three module tabs, worker supervision, and performance charts |
+| `app/` | Qt module tabs, registration surge controls, worker supervision, and performance charts |
 | `common/ipc/` | Qt-independent IPC types, serialization, and [protocol](common/ipc/README.md) |
 | `modules/student_portal/` | Student registration queue, scheduler, worker process, and Qt control frames |
 | `modules/seat_allocator/` | Seat allocation and waiting list worker with Priority and Round Robin |
