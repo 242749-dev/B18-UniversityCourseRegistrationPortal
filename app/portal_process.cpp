@@ -14,32 +14,42 @@
 #include <sys/wait.h>
 #include <thread>
 
-namespace b18::portal {
+namespace b18::app {
 
 using ipc::FileDescriptor;
 using ipc::IoResult;
 
-PortalProcess::PortalProcess(QObject* parent)
-    : QObject(parent), directory_(QDir::tempPath() + QStringLiteral("/b18-portal-XXXXXX"))
+WorkerProcess::WorkerProcess(const QString& executable, int refreshSignal, ReadyFrame readyFrame,
+                             const QString& directory, QObject* parent)
+    : QObject(parent), fifoDirectory_(directory), executable_(executable), refreshSignal_(refreshSignal),
+      readyFrame_(readyFrame)
 {
-    connect(&reaper_, &QTimer::timeout, this, &PortalProcess::reap);
+    if (directory.isEmpty()) {
+        ownedDirectory_ = std::make_unique<QTemporaryDir>(QDir::tempPath() + QStringLiteral("/b18-portal-XXXXXX"));
+        fifoDirectory_ = ownedDirectory_->path();
+    }
+    connect(&reaper_, &QTimer::timeout, this, &WorkerProcess::reap);
 }
 
-PortalProcess::~PortalProcess()
+WorkerProcess::~WorkerProcess()
 {
     stop();
 }
 
-bool PortalProcess::start()
+bool WorkerProcess::start()
 {
-    const auto path = [this](const QString& name) {
-        return QFile::encodeName(directory_.filePath(name));
-    };
-    if (!directory_.isValid()
-        || mkfifo(path(QStringLiteral("portal_to_clash")).constData(), 0600) != 0
-        || mkfifo(path(QStringLiteral("seat_to_portal")).constData(), 0600) != 0) {
-        emit channelError(tr("Could not create the private worker FIFOs."));
+    if (pid_ > 0) {
         return false;
+    }
+    if (ownedDirectory_) {
+        const auto createFifo = [this](const QString& name) {
+            return mkfifo(QFile::encodeName(ownedDirectory_->filePath(name)).constData(), 0600) == 0;
+        };
+        if (!ownedDirectory_->isValid() || !createFifo(QStringLiteral("portal_to_clash"))
+            || !createFifo(QStringLiteral("clash_to_seat")) || !createFifo(QStringLiteral("seat_to_portal"))) {
+            emit channelError(tr("Could not create the private worker FIFOs."));
+            return false;
+        }
     }
 
     int toWorker[2];
@@ -59,8 +69,8 @@ bool PortalProcess::start()
     FileDescriptor childOutput(fromWorker[1]);
 
     const auto executable = QFile::encodeName(QCoreApplication::applicationDirPath()
-                                              + QStringLiteral("/b18_portal_worker"));
-    const auto fifoPath = QFile::encodeName(directory_.path());
+                                              + QStringLiteral("/") + executable_);
+    const auto fifoPath = QFile::encodeName(fifoDirectory_);
     const char* const executablePath = executable.constData();
     char* const arguments[]{const_cast<char*>(executablePath), const_cast<char*>(fifoPath.constData()), nullptr};
     const int childReadFd = childInput.get();
@@ -76,7 +86,7 @@ bool PortalProcess::start()
         _exit(127);
     }
     if (pid_ < 0) {
-        emit channelError(tr("Could not fork the Student Portal worker."));
+        emit channelError(tr("Could not fork %1.").arg(executable_));
         return false;
     }
 
@@ -87,13 +97,13 @@ bool PortalProcess::start()
     readNotifier_ = new QSocketNotifier(input_.get(), QSocketNotifier::Read, this);
     writeNotifier_ = new QSocketNotifier(output_.get(), QSocketNotifier::Write, this);
     writeNotifier_->setEnabled(false);
-    connect(readNotifier_, &QSocketNotifier::activated, this, &PortalProcess::drain);
-    connect(writeNotifier_, &QSocketNotifier::activated, this, &PortalProcess::flush);
+    connect(readNotifier_, &QSocketNotifier::activated, this, &WorkerProcess::drain);
+    connect(writeNotifier_, &QSocketNotifier::activated, this, &WorkerProcess::flush);
     reaper_.start(40);
     return true;
 }
 
-bool PortalProcess::submit(const ipc::Frame& frame)
+bool WorkerProcess::submit(const ipc::Frame& frame)
 {
     if (!output_) {
         return false;
@@ -103,14 +113,14 @@ bool PortalProcess::submit(const ipc::Frame& frame)
     return static_cast<bool>(output_);
 }
 
-void PortalProcess::refresh()
+void WorkerProcess::refresh()
 {
     if (ready_ && pid_ > 0) {
-        kill(pid_, SIGUSR1);
+        kill(pid_, refreshSignal_);
     }
 }
 
-void PortalProcess::drain()
+void WorkerProcess::drain()
 {
     for (int count = 0; count < 128 && input_; ++count) {
         const auto result = reader_.next(input_.get());
@@ -125,15 +135,14 @@ void PortalProcess::drain()
             closeOutput();
             return;
         }
-        const auto control = decodeControl(reader_.frame());
-        if (control && control->type == ControlType::Stats) {
+        if (readyFrame_(reader_.frame())) {
             ready_ = true;
         }
         emit frameReceived(reader_.frame());
     }
 }
 
-void PortalProcess::flush()
+void WorkerProcess::flush()
 {
     while (output_ && !outgoing_.empty()) {
         const auto result = ipc::writeFrame(output_.get(), outgoing_.front());
@@ -153,7 +162,7 @@ void PortalProcess::flush()
     }
 }
 
-void PortalProcess::reap()
+void WorkerProcess::reap()
 {
     if (pid_ <= 0) {
         return;
@@ -170,7 +179,7 @@ void PortalProcess::reap()
     }
 }
 
-void PortalProcess::closeInput()
+void WorkerProcess::closeInput()
 {
     if (readNotifier_) {
         readNotifier_->setEnabled(false);
@@ -178,7 +187,7 @@ void PortalProcess::closeInput()
     input_.reset();
 }
 
-void PortalProcess::closeOutput()
+void WorkerProcess::closeOutput()
 {
     if (writeNotifier_) {
         writeNotifier_->setEnabled(false);
@@ -188,7 +197,7 @@ void PortalProcess::closeOutput()
     ready_ = false;
 }
 
-void PortalProcess::stop()
+void WorkerProcess::stop()
 {
     reaper_.stop();
     closeOutput();
@@ -212,6 +221,18 @@ void PortalProcess::stop()
     while (waitpid(pid_, &status, 0) < 0 && errno == EINTR) {
     }
     pid_ = -1;
+}
+
+} // namespace b18::app
+
+namespace b18::portal {
+
+PortalProcess::PortalProcess(QObject* parent)
+    : WorkerProcess(QStringLiteral("b18_portal_worker"), SIGUSR1, [](const ipc::Frame& frame) {
+        const auto control = decodeControl(frame);
+        return control && control->type == ControlType::Stats;
+    }, {}, parent)
+{
 }
 
 } // namespace b18::portal

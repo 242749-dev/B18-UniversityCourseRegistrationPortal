@@ -1,5 +1,7 @@
 #include "portal_tab.h"
 
+#include "performance_chart.h"
+
 #include "student_portal/control.h"
 #include "student_portal/scheduling.h"
 
@@ -11,7 +13,6 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
-#include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpressionValidator>
@@ -39,86 +40,6 @@ QString measured(std::uint64_t value)
 
 } // namespace
 
-class PerformanceChart : public QWidget {
-public:
-    explicit PerformanceChart(QWidget* parent = nullptr) : QWidget(parent)
-    {
-        setMinimumHeight(222);
-        setObjectName(QStringLiteral("portalPerformanceChart"));
-        setAccessibleName(tr("Measured FCFS and SJF benchmark results"));
-    }
-
-    void clear()
-    {
-        samples_ = {};
-        setAccessibleDescription({});
-        update();
-    }
-
-    void add(std::size_t policy, Metrics metrics)
-    {
-        samples_[policy] = metrics;
-        if (samples_[0] && samples_[1]) {
-            setAccessibleDescription(tr("FCFS: %1 ms mean wait, %2 ms mean turnaround, %3 requests/s. "
-                                        "SJF: %4 ms mean wait, %5 ms mean turnaround, %6 requests/s.")
-                .arg(measured(samples_[0]->meanWaitingUs), measured(samples_[0]->meanTurnaroundUs),
-                     measured(samples_[0]->throughputMilliPerSecond), measured(samples_[1]->meanWaitingUs),
-                     measured(samples_[1]->meanTurnaroundUs), measured(samples_[1]->throughputMilliPerSecond)));
-        }
-        update();
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override
-    {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.fillRect(rect(), palette().base());
-
-        if (!samples_[0] || !samples_[1]) {
-            painter.setPen(palette().text().color());
-            painter.drawText(rect().adjusted(14, 0, -14, 0), Qt::AlignCenter | Qt::TextWordWrap,
-                             tr("Run the benchmark to compare both policies on the same 12 requests."));
-            return;
-        }
-
-        const QColor fcfs("#285f9e");
-        const QColor sjf("#007a68");
-        painter.setPen(fcfs);
-        painter.drawText(12, 20, tr("FCFS"));
-        painter.setPen(sjf);
-        painter.drawText(65, 20, tr("SJF"));
-
-        const std::array<QString, 3> headings{tr("Mean waiting (ms)"), tr("Mean turnaround (ms)"),
-                                              tr("Throughput (requests/s)")};
-        const auto values = [](const Metrics& metrics) {
-            return std::array<std::uint64_t, 3>{metrics.meanWaitingUs, metrics.meanTurnaroundUs,
-                                               metrics.throughputMilliPerSecond};
-        };
-        const auto first = values(*samples_[0]);
-        const auto second = values(*samples_[1]);
-        const int rowHeight = (height() - 34) / 3;
-        for (std::size_t metric = 0; metric < headings.size(); ++metric) {
-            const int y = 36 + static_cast<int>(metric) * rowHeight;
-            painter.setPen(palette().text().color());
-            painter.drawText(12, y, headings[metric]);
-            const double scale = std::max(1, width() - 85)
-                / static_cast<double>(std::max<std::uint64_t>({1, first[metric], second[metric]}));
-            const auto drawBar = [&](std::uint64_t value, const QColor& color, int top) {
-                const int length = static_cast<int>(value * scale);
-                painter.fillRect(QRect(12, top, length, 10), color);
-                painter.setPen(palette().text().color());
-                painter.drawText(18 + length, top + 10, measured(value));
-            };
-            drawBar(first[metric], fcfs, y + 6);
-            drawBar(second[metric], sjf, y + 22);
-        }
-    }
-
-private:
-    std::array<std::optional<Metrics>, 2> samples_{};
-};
-
 PortalTab::PortalTab(QWidget* parent)
     : QWidget(parent), student_(new QLineEdit(this)), course_(new QComboBox(this)),
       policy_(new QComboBox(this)), batchSize_(new QSpinBox(this)),
@@ -128,7 +49,8 @@ PortalTab::PortalTab(QWidget* parent)
       refresh_(new QPushButton(tr("Refresh stats"), this)), pid_(new QLabel(tr("Starting"), this)),
       queue_(new QLabel(QStringLiteral("—"), this)), activity_(new QLabel(QStringLiteral("—"), this)),
       counts_(new QLabel(this)), requests_(new QTableWidget(0, 6, this)),
-      log_(new QPlainTextEdit(this)), chart_(new PerformanceChart(this))
+      log_(new QPlainTextEdit(this)), chart_(new app::PerformanceChart({tr("FCFS"), tr("SJF")},
+          tr("Run the benchmark to compare both policies on the same 12 requests."), this))
 {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(22, 18, 22, 18);
@@ -141,6 +63,8 @@ PortalTab::PortalTab(QWidget* parent)
     heading->setFont(title);
     layout->addWidget(heading);
 
+    chart_->setObjectName(QStringLiteral("portalPerformanceChart"));
+    chart_->setAccessibleName(tr("Measured FCFS and SJF benchmark results"));
     student_->setPlaceholderText(tr("Enter a numeric student ID"));
     student_->setObjectName(QStringLiteral("portalStudentId"));
     pid_->setObjectName(QStringLiteral("portalWorkerPid"));

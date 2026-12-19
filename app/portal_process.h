@@ -8,24 +8,28 @@
 #include <QTimer>
 
 #include <deque>
+#include <memory>
 #include <sys/types.h>
 
 class QSocketNotifier;
 
-namespace b18::portal {
+namespace b18::app {
 
-class PortalProcess : public QObject {
+class WorkerProcess : public QObject {
     Q_OBJECT
 
 public:
-    explicit PortalProcess(QObject* parent = nullptr);
-    ~PortalProcess() override;
+    using ReadyFrame = bool (*)(const ipc::Frame&);
+
+    WorkerProcess(const QString& executable, int refreshSignal, ReadyFrame readyFrame,
+                  const QString& directory = {}, QObject* parent = nullptr);
+    ~WorkerProcess() override;
 
     bool start();
     bool submit(const ipc::Frame& frame);
     void refresh();
     pid_t pid() const { return pid_; }
-    QString fifoDirectory() const { return directory_.path(); }
+    QString fifoDirectory() const { return fifoDirectory_; }
 
 signals:
     void frameReceived(const b18::ipc::Frame& frame);
@@ -40,7 +44,11 @@ private:
     void closeOutput();
     void stop();
 
-    QTemporaryDir directory_;
+    std::unique_ptr<QTemporaryDir> ownedDirectory_;
+    QString fifoDirectory_;
+    QString executable_;
+    int refreshSignal_;
+    ReadyFrame readyFrame_;
     ipc::FileDescriptor input_;
     ipc::FileDescriptor output_;
     ipc::FrameReader reader_;
@@ -50,6 +58,15 @@ private:
     QTimer reaper_;
     bool ready_ = false;
     pid_t pid_ = -1;
+};
+
+} // namespace b18::app
+
+namespace b18::portal {
+
+class PortalProcess : public app::WorkerProcess {
+public:
+    explicit PortalProcess(QObject* parent = nullptr);
 };
 
 } // namespace b18::portal
