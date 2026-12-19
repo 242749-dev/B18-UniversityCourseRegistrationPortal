@@ -1,0 +1,385 @@
+diff --git a/Makefile b/Makefile
+index 09d790cf63ba05423a1fb60e98f93e2590088e25..2d796ac78e13840591e5143e956e604511ea0442 100644
+--- a/Makefile
++++ b/Makefile
+@@ -175,6 +175,7 @@ UPROGS=\
+ 	_ln\
+ 	_ls\
+ 	_mkdir\
++	_quantumtest\
+ 	_rm\
+ 	_sh\
+ 	_stressfs\
+@@ -250,6 +251,7 @@ qemu-nox-gdb: fs.img xv6.img .gdbinit
+ EXTRA=\
+ 	mkfs.c ulib.c user.h cat.c echo.c forktest.c grep.c kill.c\
+ 	ln.c ls.c mkdir.c rm.c stressfs.c usertests.c wc.c zombie.c\
++	quantumtest.c\
+ 	printf.c umalloc.c\
+ 	README dot-bochsrc *.pl toc.* runoff runoff1 runoff.list\
+ 	.gdbinit.tmpl gdbutil\
+diff --git a/defs.h b/defs.h
+index 82fb982837a6a8d879fea2ff6869d94e951dae2a..dc174f1a5feeea22ea2167bcec8773bbcc2167cc 100644
+--- a/defs.h
++++ b/defs.h
+@@ -112,9 +112,11 @@ struct cpu*     mycpu(void);
+ struct proc*    myproc();
+ void            pinit(void);
+ void            procdump(void);
++int             quantumtick(void);
+ void            scheduler(void) __attribute__((noreturn));
+ void            sched(void);
+ void            setproc(struct proc*);
++int             setquantum(int);
+ void            sleep(void*, struct spinlock*);
+ void            userinit(void);
+ int             wait(void);
+diff --git a/param.h b/param.h
+index a7e90efff401373750c70adbf0a9e65fbb52b4d3..599ccc5478a698a14462f6c6d2eb0a641b0136e6 100644
+--- a/param.h
++++ b/param.h
+@@ -1,3 +1,7 @@
++#define QUANTUM_MIN      1
++#define QUANTUM_MAX      100
++#define QUANTUM_DEFAULT  1
++
+ #define NPROC        64  // maximum number of processes
+ #define KSTACKSIZE 4096  // size of per-process kernel stack
+ #define NCPU          8  // maximum number of CPUs
+diff --git a/proc.c b/proc.c
+index 806b1b184b4e8333eb29f418157c96651b1f724f..0a0cb9f78f3ef0a6e87024c4d68a3156ba1b05d7 100644
+--- a/proc.c
++++ b/proc.c
+@@ -88,6 +88,9 @@ allocproc(void)
+ found:
+   p->state = EMBRYO;
+   p->pid = nextpid++;
++  p->quantum = QUANTUM_DEFAULT;
++  p->slice_quantum = QUANTUM_DEFAULT;
++  p->slice_ticks = 0;
+ 
+   release(&ptable.lock);
+ 
+@@ -214,6 +217,7 @@ fork(void)
+ 
+   acquire(&ptable.lock);
+ 
++  np->quantum = curproc->quantum;
+   np->state = RUNNABLE;
+ 
+   release(&ptable.lock);
+@@ -341,6 +345,8 @@ scheduler(void)
+       // before jumping back to us.
+       c->proc = p;
+       switchuvm(p);
++      p->slice_quantum = p->quantum;
++      p->slice_ticks = 0;
+       p->state = RUNNING;
+ 
+       swtch(&(c->scheduler), p->context);
+@@ -381,6 +387,36 @@ sched(void)
+   mycpu()->intena = intena;
+ }
+ 
++int
++setquantum(int ticks)
++{
++  if(ticks < QUANTUM_MIN || ticks > QUANTUM_MAX)
++    return -1;
++
++  acquire(&ptable.lock);
++  myproc()->quantum = ticks;
++  release(&ptable.lock);
++  return 0;
++}
++
++// Account for one local APIC timer interrupt. The caller may yield
++// after this function releases ptable.lock.
++int
++quantumtick(void)
++{
++  struct proc *p = myproc();
++  int expired = 0;
++
++  if(p == 0)
++    return 0;
++
++  acquire(&ptable.lock);
++  if(p->state == RUNNING)
++    expired = ++p->slice_ticks >= p->slice_quantum;
++  release(&ptable.lock);
++  return expired;
++}
++
+ // Give up the CPU for one scheduling round.
+ void
+ yield(void)
+diff --git a/proc.h b/proc.h
+index 164711417999c474cd8411496f93fbc1a94eea15..20018b6de3ccd334bae44f44112c0d7f25f29121 100644
+--- a/proc.h
++++ b/proc.h
+@@ -49,6 +49,10 @@ struct proc {
+   struct file *ofile[NOFILE];  // Open files
+   struct inode *cwd;           // Current directory
+   char name[16];               // Process name (debugging)
++  // Protected by ptable.lock.
++  int quantum;                 // Configured ticks for the next dispatch
++  int slice_quantum;           // Tick budget for the current dispatch
++  int slice_ticks;             // Local timer interrupts in this dispatch
+ };
+ 
+ // Process memory is laid out contiguously, low addresses first:
+diff --git a/quantumtest.c b/quantumtest.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..b9008581cff76972fa5b07fd2fc9361fb36f05ec
+--- /dev/null
++++ b/quantumtest.c
+@@ -0,0 +1,143 @@
++#include "types.h"
++#include "user.h"
++#include "param.h"
++
++#define KEEP_QUANTUM 0
++#define TEST_QUANTUM 12
++#define SLEEP_WARMUP 5
++#define SPIN_MARGIN 8
++
++enum probe_mode { NORMAL, INVALID, REEXEC, RESLEEP, DEFERRED };
++
++static void
++fail(char *message)
++{
++  printf(2, "quantumtest FAIL: %s\n", message);
++  exit();
++}
++
++static void
++invalidcalls(void)
++{
++  int invalid[] = {0, -1, QUANTUM_MAX + 1, -2147483647 - 1, 2147483647};
++
++  for(int i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
++    if(setquantum(invalid[i]) != -1)
++      fail("invalid argument accepted");
++}
++
++static void
++spin(uint start, uint duration)
++{
++  while((uint)uptime() - start < duration)
++    ;
++}
++
++static void
++runprobe(int fd, int expected, enum probe_mode mode)
++{
++  uint start, finish;
++
++  // Block so the timed work starts on a fresh dispatch.
++  if(sleep(1) != 0)
++    fail("sleep before probe");
++  if(mode == RESLEEP){
++    spin(uptime(), SLEEP_WARMUP);
++    if(sleep(1) != 0)
++      fail("sleep after partial slice");
++  }
++  if(mode == DEFERRED && setquantum(QUANTUM_MIN) != 0)
++    fail("update during active slice");
++
++  // A blocked observer becomes runnable when it receives the start tick.
++  start = uptime();
++  if(write(fd, &start, sizeof(start)) != sizeof(start))
++    fail("send start tick");
++  spin(start, expected + SPIN_MARGIN);
++  finish = uptime();
++  if(write(fd, &finish, sizeof(finish)) != sizeof(finish))
++    fail("send finish tick");
++  close(fd);
++  exit();
++}
++
++static void
++probe(char *name, int requested, int expected, enum probe_mode mode, int smp)
++{
++  int p[2], pid;
++  uint start, finish, delay;
++
++  if(pipe(p) != 0)
++    fail("create probe pipe");
++  pid = fork();
++  if(pid < 0)
++    fail("fork probe");
++  if(pid == 0){
++    close(p[0]);
++    if(requested != KEEP_QUANTUM && setquantum(requested) != 0)
++      fail("set probe quantum");
++    if(mode == INVALID)
++      invalidcalls();
++    if(mode == REEXEC){
++      char fd[] = {'0' + p[1] / 10, '0' + p[1] % 10, 0};
++      char *args[] = {"quantumtest", "--probe", fd, 0};
++
++      exec("/quantumtest", args);
++      fail("exec probe");
++    }
++    runprobe(p[1], expected, mode);
++  }
++
++  close(p[1]);
++  if(read(p[0], &start, sizeof(start)) != sizeof(start))
++    fail("read start tick");
++  delay = (uint)uptime() - start;
++  if(read(p[0], &finish, sizeof(finish)) != sizeof(finish)
++     || finish - start < expected + SPIN_MARGIN)
++    fail("read finish tick");
++  close(p[0]);
++  if(wait() != pid || wait() != -1)
++    fail("reap probe");
++
++  printf(1, "%s: configured slice %d, observer delay %d wall ticks\n",
++         name, expected, delay);
++  // APIC ticks on CPU 0 drive uptime. Sampling within a tick can shift the
++  // observed delay by one tick when the worker and observer share that CPU.
++  if(!smp && (delay < expected - 1 || delay > expected + 1))
++    fail(name);
++  // The observer can run during the worker's long slice on the second CPU.
++  if(smp && expected == QUANTUM_MAX && delay >= QUANTUM_MAX / 2)
++    fail("observer made no concurrent progress");
++}
++
++int
++main(int argc, char *argv[])
++{
++  int smp = argc == 2 && strcmp(argv[1], "smp") == 0;
++
++  if(argc == 3 && strcmp(argv[1], "--probe") == 0)
++    runprobe(atoi(argv[2]), TEST_QUANTUM, NORMAL);
++  if(argc != 1 && !smp)
++    fail("usage: quantumtest [smp]");
++
++  probe("default", KEEP_QUANTUM, QUANTUM_DEFAULT, NORMAL, smp);
++  for(int ticks = QUANTUM_MIN; ticks <= QUANTUM_MAX; ticks++)
++    if(setquantum(ticks) != 0)
++      fail("valid argument rejected");
++  if(setquantum(QUANTUM_DEFAULT) != 0)
++    fail("restore default quantum");
++  probe("minimum", QUANTUM_MIN, QUANTUM_MIN, NORMAL, smp);
++  probe("four ticks", 4, 4, NORMAL, smp);
++  probe("maximum", QUANTUM_MAX, QUANTUM_MAX, NORMAL, smp);
++  probe("default after reaping", KEEP_QUANTUM, QUANTUM_DEFAULT, NORMAL, smp);
++  probe("invalid calls preserve setting", TEST_QUANTUM, TEST_QUANTUM, INVALID, smp);
++  probe("exec preserves setting", TEST_QUANTUM, TEST_QUANTUM, REEXEC, smp);
++  probe("sleep starts a fresh slice", TEST_QUANTUM, TEST_QUANTUM, RESLEEP, smp);
++  probe("update takes effect next dispatch", TEST_QUANTUM, TEST_QUANTUM, DEFERRED, smp);
++  if(setquantum(TEST_QUANTUM) != 0)
++    fail("set parent quantum");
++  probe("fork inherits setting", KEEP_QUANTUM, TEST_QUANTUM, NORMAL, smp);
++
++  printf(1, "quantumtest PASS (%s)\n", smp ? "two CPUs" : "single CPU");
++  exit();
++}
+diff --git a/syscall.c b/syscall.c
+index ee8526160204d5a3917a28777af1ddb4f5a988c8..b06e3428f3680896d0af42bd403c68790b4125b3 100644
+--- a/syscall.c
++++ b/syscall.c
+@@ -103,6 +103,7 @@ extern int sys_unlink(void);
+ extern int sys_wait(void);
+ extern int sys_write(void);
+ extern int sys_uptime(void);
++extern int sys_setquantum(void);
+ 
+ static int (*syscalls[])(void) = {
+ [SYS_fork]    sys_fork,
+@@ -126,6 +127,7 @@ static int (*syscalls[])(void) = {
+ [SYS_link]    sys_link,
+ [SYS_mkdir]   sys_mkdir,
+ [SYS_close]   sys_close,
++[SYS_setquantum] sys_setquantum,
+ };
+ 
+ void
+diff --git a/syscall.h b/syscall.h
+index bc5f35651c0e0e6d79e60a80b778962429832aeb..7f2f159531d11e3e2523c6a27b010f0b6715304d 100644
+--- a/syscall.h
++++ b/syscall.h
+@@ -20,3 +20,4 @@
+ #define SYS_link   19
+ #define SYS_mkdir  20
+ #define SYS_close  21
++#define SYS_setquantum 23
+diff --git a/sysproc.c b/sysproc.c
+index 0686d295b6929896b2d9055bfda82ed98a3fdf80..55a8bdc61ed327fbc6f9ccce491a41b9bc158279 100644
+--- a/sysproc.c
++++ b/sysproc.c
+@@ -56,6 +56,16 @@ sys_sbrk(void)
+   return addr;
+ }
+ 
++int
++sys_setquantum(void)
++{
++  int ticks;
++
++  if(argint(0, &ticks) < 0)
++    return -1;
++  return setquantum(ticks);
++}
++
+ int
+ sys_sleep(void)
+ {
+diff --git a/trap.c b/trap.c
+index 41c66ebf9adeb28ba9b58edaff9592b14d989d96..f842752d1d4fda1c713b5e0ac050a9495b8ab680 100644
+--- a/trap.c
++++ b/trap.c
+@@ -36,6 +36,8 @@ idtinit(void)
+ void
+ trap(struct trapframe *tf)
+ {
++  int preempt = 0;
++
+   if(tf->trapno == T_SYSCALL){
+     if(myproc()->killed)
+       exit();
+@@ -55,6 +57,7 @@ trap(struct trapframe *tf)
+       release(&tickslock);
+     }
+     lapiceoi();
++    preempt = quantumtick();
+     break;
+   case T_IRQ0 + IRQ_IDE:
+     ideintr();
+@@ -100,10 +103,8 @@ trap(struct trapframe *tf)
+   if(myproc() && myproc()->killed && (tf->cs&3) == DPL_USER)
+     exit();
+ 
+-  // Force process to give up CPU on clock tick.
+-  // If interrupts were on while locks held, would need to check nlock.
+-  if(myproc() && myproc()->state == RUNNING &&
+-     tf->trapno == T_IRQ0+IRQ_TIMER)
++  // The timer arrived with interrupts enabled and accounting holds no locks.
++  if(preempt)
+     yield();
+ 
+   // Check if the process has been killed since we yielded
+diff --git a/user.h b/user.h
+index 4f99c52ba6c2380d64453462fb276382351a9157..f7279adc2577b7b6b95fc0c55ff81f4d01cb630c 100644
+--- a/user.h
++++ b/user.h
+@@ -23,6 +23,7 @@ int getpid(void);
+ char* sbrk(int);
+ int sleep(int);
+ int uptime(void);
++int setquantum(int ticks);
+ 
+ // ulib.c
+ int stat(const char*, struct stat*);
+diff --git a/usys.S b/usys.S
+index 8bfd8a1bc4ab9ebbee520f683a30b051f9af5a45..7c6a8ca292cbea1259c95ead1de29aa2c8b2b32c 100644
+--- a/usys.S
++++ b/usys.S
+@@ -29,3 +29,4 @@ SYSCALL(getpid)
+ SYSCALL(sbrk)
+ SYSCALL(sleep)
+ SYSCALL(uptime)
++SYSCALL(setquantum)
