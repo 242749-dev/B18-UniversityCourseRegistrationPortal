@@ -2,6 +2,7 @@
 #include "scheduling.h"
 
 #include "ipc/pipe_channel.h"
+#include "worker_signals.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -26,6 +27,13 @@ using ipc::IoResult;
 constexpr int fifoRetryMs = 25;
 constexpr std::size_t allocatorStackSize = 1024 * 1024;
 
+volatile std::sig_atomic_t refreshRequested = 0;
+
+void requestStats(int) noexcept
+{
+    refreshRequested = 1;
+}
+
 struct CourseState {
     struct Registration {
         ipc::AllocationStatus status;
@@ -44,16 +52,14 @@ public:
 
     int run()
     {
-        sigset_t mask;
-        sigemptyset(&mask);
-        sigaddset(&mask, SIGINT);
-        sigaddset(&mask, SIGUSR2);
-        if (pthread_sigmask(SIG_BLOCK, &mask, nullptr) != 0 || signal(SIGPIPE, SIG_IGN) == SIG_ERR
+        sigset_t interruptMask, waitMask;
+        if (!configureWorkerSignals(SIGUSR2, requestStats, interruptMask, waitMask)
+            || signal(SIGPIPE, SIG_IGN) == SIG_ERR
             || !nonblocking(STDIN_FILENO) || !nonblocking(STDOUT_FILENO)) {
             return 1;
         }
 
-        FileDescriptor signals(signalfd(-1, &mask, SFD_NONBLOCK | SFD_CLOEXEC));
+        FileDescriptor signals(signalfd(-1, &interruptMask, SFD_NONBLOCK | SFD_CLOEXEC));
         stopped_.reset(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
         resultsReady_.reset(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
         if (!signals || !stopped_ || !resultsReady_ || sem_init(&pending_, 0, 0) != 0) {
@@ -77,7 +83,7 @@ public:
             pthread_attr_destroy(&attributes);
         }
 
-        const bool ok = haveReceiver && watchSignals(signals.get());
+        const bool ok = haveReceiver && watchSignals(signals.get(), waitMask);
         stop();
         if (haveReceiver) {
             pthread_join(receiver, nullptr);
@@ -130,23 +136,21 @@ private:
         serviceWake_.notify_all();
     }
 
-    bool watchSignals(int signals)
+    bool watchSignals(int signals, const sigset_t& waitMask)
     {
-        // Both threads inherit the mask. No work runs in a signal handler.
         reportStats();
         pollfd descriptors[]{{signals, POLLIN, 0}, {stopped_.get(), POLLIN, 0}};
         while (!stopping_) {
-            if (poll(descriptors, 2, -1) < 0) {
-                if (errno == EINTR) {
-                    continue;
-                }
+            const int events = ppoll(descriptors, 2, nullptr, &waitMask);
+            if (events < 0 && errno != EINTR) {
                 return false;
             }
-            signalfd_siginfo info{};
-            while (!stopping_ && read(signals, &info, sizeof(info)) == sizeof(info)) {
-                if (info.ssi_signo == SIGINT) {
-                    return true;
-                }
+            if (events > 0 && descriptors[0].revents) {
+                signalfd_siginfo interrupt{};
+                return read(signals, &interrupt, sizeof(interrupt)) == sizeof(interrupt);
+            }
+            if (refreshRequested && !stopping_) {
+                refreshRequested = 0;
                 reportStats();
             }
         }

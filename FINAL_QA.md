@@ -4,16 +4,18 @@ Muhammad Bilal Nasir (242755) · GitHub `BilalNasir10`
 
 Synchronized base `3090e1f8c972a7efa633388b4d46f6cefda53d6d` on `origin/main`. The QA changes are on `feature/final-qa`. The base includes all completed development phases and the Phase 7D integration. [Phase 7D merge](https://github.com/242749-dev/B18-UniversityCourseRegistrationPortal/pull/12)
 
-**Readiness.** All 36 automated cases passed on the QA-tested application. The audit against the provided CS-325L rubric verifies M1, M2, and M4–M7 for all three modules. M3 remains partial under the literal custom-handler requirement. The final submission PDF and source package are pending.
+The M3 correction starts from `171400ddb6254247e7d416fe07b21516183fa220`, the merge of the Phase 8 QA branch into `main`. [Phase 8 merge](https://github.com/242749-dev/B18-UniversityCourseRegistrationPortal/pull/13)
+
+**Readiness.** The repository audit verifies M1–M7 for all three modules. The final submission PDF and source package are pending.
 
 ## Acceptance checklist
 
 | Gate | Status | Evidence |
 | --- | --- | --- |
 | 1 · Clean build | Verified | Built the complete application from a fresh checkout. Retested the QA changes in a separate fresh source tree and Release build. |
-| 2 · All 36 automated tests | Verified | All 36 enumerated CTest cases passed in the QA-fixed Release build. |
+| 2 · Original suite and new refresh tests | Verified | All 36 existing CTest cases and the three new refresh cases passed in the M3-corrected Release build. |
 | 3 · Application launch and GUI | Verified | Exercised the production binary in an isolated X11 desktop with Qt’s xcb backend. |
-| 4 · Official M1–M7 for each module | **Audited · M3 partial** | M1, M2, and M4–M7 are verified for every module. Graceful `SIGINT` shutdown passes, and the custom signal-handler callback is absent. |
+| 4 · Official M1–M7 for each module | **Verified** | Each module registers its own refresh handler with `sigaction()` and preserves graceful `SIGINT` shutdown. The module checklist and focused test evidence appear below. |
 | 5 · xv6 system calls, patches, and user tests | Verified | All four patches applied independently and built from the pinned MIT xv6 revision. Checked syscall numbers, dispatch entries, user stubs and test binaries. |
 | 6 · QEMU and prior full `usertests` | Verified | Booted the combined patch on one and two CPUs. Ran three syscall tests and `forktest` on each. Matched the combined patch and upstream baseline to the prior full test record. |
 | 7 · Shared extra feature and experiment evidence | Verified | Exercised coordinated controls, live measurements and recovery. Reconciled the recorded samples and regenerated the published comparison graph. |
@@ -29,7 +31,7 @@ Synchronized base `3090e1f8c972a7efa633388b4d46f6cefda53d6d` on `origin/main`. T
 | --- | --- | --- | --- |
 | **M1** · Child process using `fork` and `exec`, with `wait` or `waitpid` | **Verified.** `PortalProcess` uses the common supervisor to `fork` and `execv` the portal worker and reap it with `waitpid`. The reaping test checks process cleanup. [Portal process test](tests/portal_process_test.cpp) | **Verified.** The Seat tab starts `b18_seat_worker` through the same `fork`/`execv`/`waitpid` paths. The paused-close test checks child cleanup. [Seat tab](app/seat_tab.cpp) · [Surge test](tests/registration_surge_test.cpp) | **Verified.** The Clash tab starts `b18_clash_worker` through the same `fork`/`execv`/`waitpid` paths. Worker failure and child cleanup are covered. [Clash tab](app/clash_tab.cpp) · [Surge test](tests/registration_surge_test.cpp) |
 | **M2** · Unnamed pipe and named FIFO carrying actual data | **Verified.** The unnamed pipes carry submissions, scheduler commands and outcomes. `portal_to_clash` carries real requests and `seat_to_portal` carries matched allocation decisions. [Portal integration](tests/portal_integration_test.py) | **Verified.** The unnamed pipes carry policy controls, stats and seat outcomes. Validation decisions arrive on `clash_to_seat`. Seat decisions leave on `seat_to_portal`. [Seat integration](tests/seat_integration_test.py) | **Verified.** The unnamed pipes carry policy commands, settlement feedback, conflicts and validation results. Requests arrive on `portal_to_clash` and validation decisions leave on `clash_to_seat`. [Clash integration](tests/clash_integration_test.py) |
-| **M3** · Custom signal handler and graceful `SIGINT` shutdown | **Partial.** The worker reads `SIGUSR1` for stats and `SIGINT` for shutdown through `signalfd`, then joins its threads. `SIGINT` passed under backpressure. [Portal worker](modules/student_portal/worker.cpp) | **Partial.** The worker reads `SIGUSR2` for stats and `SIGINT` for shutdown through `signalfd`, then wakes and joins its threads. `SIGINT` passed under backpressure. [Allocator worker](modules/seat_allocator/worker.cpp) | **Partial.** The worker reads `SIGALRM` for reporting and `SIGINT` for shutdown through `signalfd`, then releases the semaphore wait and joins its threads. `SIGINT` passed under backpressure. [Checker worker](modules/timetable_clash_checker/worker.cpp) |
+| **M3** · Custom signal handler and graceful `SIGINT` shutdown | **Verified.** The portal registers `requestStats` for `SIGUSR1`. The worker loop reports current scheduler statistics and joins both threads on shutdown. [Portal worker](modules/student_portal/worker.cpp) | **Verified.** The allocator registers `requestStats` for `SIGUSR2`. The worker loop publishes the allocation snapshot and wakes and joins both threads on shutdown. [Allocator worker](modules/seat_allocator/worker.cpp) | **Verified.** The checker registers `requestCacheStats` for `SIGALRM`. Normal worker execution requests a cache report and rearms the periodic alarm. Shutdown releases the semaphore wait and joins both threads. [Checker worker](modules/timetable_clash_checker/worker.cpp) |
 | **M4** · At least two concurrent threads, one with a non-default thread attribute | **Verified.** Receiver and scheduler run concurrently. `pthread_attr_setstacksize` sets the scheduler stack to 1 MiB. [Portal worker](modules/student_portal/worker.cpp) | **Verified.** Receiver and allocator run concurrently. `pthread_attr_setstacksize` sets their stack size to 1 MiB. [Allocator worker](modules/seat_allocator/worker.cpp) | **Verified.** Receiver and validator run concurrently. `pthread_attr_setstacksize` sets the validator stack to 1 MiB. [Checker worker](modules/timetable_clash_checker/worker.cpp) |
 | **M5** · Semaphore and mutex on shared data | **Verified.** The semaphore wakes the scheduler for queued requests. The mutex guards the ready queue and shared worker state. [Portal worker](modules/student_portal/worker.cpp) | **Verified.** The semaphore wakes the allocator for queued jobs. The mutex guards the queue and seat and waitlist state. [Allocator worker](modules/seat_allocator/worker.cpp) | **Verified.** The receiver posts the semaphore for queued validations. The mutex guards the queue, timetable reservations and cache access. [Checker worker](modules/timetable_clash_checker/worker.cpp) |
 | **M6** · Two assigned algorithms and a performance graph | **Verified.** The widget graphs mean wait, turnaround and throughput for FCFS and SJF on the same 12-job workload. [Portal widget test](tests/portal_widget_test.cpp) | **Verified.** The widget graphs the same metrics for Priority and 4 ms Round Robin on the same 12-job workload. [Seat widget test](tests/seat_widget_test.cpp) | **Verified.** The graph compares FIFO and LRU cache hit rates on the same 24 lookups at capacities one through six. [Clash widget test](tests/clash_widget_test.cpp) |
@@ -37,11 +39,21 @@ Synchronized base `3090e1f8c972a7efa633388b4d46f6cefda53d6d` on `origin/main`. T
 
 The [Qt process supervisor](app/portal_process.cpp) uses nonblocking pipes and `QSocketNotifier` to keep the UI processing input while children do work. The [system integration test](tests/system_integration_test.py) exercised real FIFO traffic among the three workers. The [worker shutdown test](tests/worker_shutdown_test.py) observed the main thread and two worker threads for each executable, then verified exit status 0 and reaping in the `SIGINT` case.
 
-**M3 interpretation.** All three workers synchronously read blocked signals from a Linux file descriptor. That verifies custom signal *processing* and graceful shutdown. The source has no registered custom signal-handler callback, so the audit leaves that part of M3 open for every module. The rubric’s handler wording would need a callback implementation or an explicit ruling that `signalfd` qualifies. [Ubuntu 20.04 signalfd manual](https://manpages.ubuntu.com/manpages/focal/en/man2/signalfd.2.html) · [Linux sigaction manual](https://man7.org/linux/man-pages/man2/sigaction.2.html)
+### M3 signal tests
+
+Each custom handler only sets a `volatile sig_atomic_t` flag. The workers block the refresh signal before creating their background threads. The main worker thread unmasks it atomically while waiting in `ppoll()`, then handles the refresh in normal execution with the signal masked again. `SIGINT` stays blocked and continues through `signalfd` for graceful shutdown. [Worker signal setup](common/worker_signals.h) · [Ubuntu ppoll manual](https://manpages.ubuntu.com/manpages/focal/man2/poll.2.html)
+
+| Focused CTest case | Observed result |
+| --- | --- |
+| `portal_signal_refresh` | `SIGUSR1` produced a fresh scheduler snapshot with one serviced request and an empty ready queue. |
+| `seat_signal_refresh` | `SIGUSR2` produced a fresh allocation snapshot with one processed request, one occupied seat, and zero waitlisted requests. |
+| `clash_signal_refresh` | `SIGALRM` produced fresh cache statistics with one hit, one miss, and one fault. The test synchronized with the checker’s periodic alarm to distinguish the requested snapshot. |
+
+All three tests verified a caught refresh signal and the two background threads’ masks via `/proc`. Each tested refresh while running, confirmed a refresh stayed pending while the worker was stopped, verified a fresh report after `SIGCONT`, and checked exit status 0 after `SIGINT`. [Focused test source](tests/worker_signal_test.py)
 
 ## Automated test results
 
-The final CTest logs were reconciled against the 36 case names from `ctest -N` in the QA-fixed Release build. All cases passed across batches. The rubric audit also reran `qt_window_smoke`, `portal_worker_reaping`, `worker_shutdown`, `surge_integration`, and `worker_group_ctrl_c` against that build. All five passed.
+The M3-corrected Release build passed all 39 CTest cases across batches. The case names were reconciled against the original 36-case inventory and the three new focused refresh tests.
 
 | Test family | Passed | Coverage |
 | --- | ---: | --- |
@@ -53,6 +65,7 @@ The final CTest logs were reconciled against the 36 case names from `ctest -N` i
 | Surge generation, controls and integration | 7/7 | Three workload sizes, close, worker failure, Ctrl+C with paused workers, and joint allocation and validation recovery. |
 | Allocation metrics | 6/6 | Baseline and paused runs at 100, 500 and 1,000 requests. |
 | Validation metrics | 8/8 | Baseline and paused runs at all three sizes, stale metrics and checker failure. |
+| Custom refresh handlers | 3/3 | `SIGUSR1`, `SIGUSR2`, and `SIGALRM` refresh, pending signals through pause/resume, and graceful `SIGINT` exit. |
 
 ## Desktop and failure checks
 
@@ -108,5 +121,4 @@ The combined patch has Git blob ID `48e85fabba992616259580be44f298cd081a2c28` at
 
 - The course catalog and schedules are fixed examples, service times are simulated, and registrations and waitlists live in memory for one application session. Following a worker failure, a new application session is needed for further registrations.
 - Fixed-priority xv6 scheduling permits starvation of lower-priority runnable jobs. CPU budget measurements have timer-tick resolution, and guest smoke checks cover specific interleavings. [Kernel limitations](xv6/INTEGRATION.md#scheduling-observations-and-limitations)
-- Resolve the M3 custom-handler requirement for all three workers. The tested `signalfd` shutdown behavior provides the evidence described above.
 - Prepare the final PDF report and source submission package in the submission phase.
