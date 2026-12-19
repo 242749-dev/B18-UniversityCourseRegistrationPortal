@@ -16,6 +16,8 @@
 namespace b18::clash {
 namespace {
 
+constexpr auto staleAfter = std::chrono::milliseconds(750);
+
 QString name(Id id)
 {
     const auto index = indexOf(id);
@@ -32,7 +34,9 @@ void append(QTableWidget* table, const QStringList& values)
     const int row = table->rowCount();
     table->insertRow(row);
     for (int col = 0; col < values.size(); ++col) {
-        table->setItem(row, col, new QTableWidgetItem(values[col]));
+        auto* item = new QTableWidgetItem(values[col]);
+        item->setToolTip(values[col]);
+        table->setItem(row, col, item);
     }
 }
 
@@ -85,7 +89,7 @@ ClashTab::ClashTab(const QString& directory, QWidget* parent, app::WorkerGroup* 
     : QWidget(parent), process_("b18_clash_worker", SIGALRM, [](const ipc::Frame& frame) {
           const auto event = decodeControl(frame);
           return event && event->type == Type::Stats;
-      }, directory), stats_(new QLabel(this)), activity_(new QLabel(this)),
+      }, directory), group_(group), stats_(new QLabel(this)), activity_(new QLabel(this)),
       status_(new QLabel(this)), results_(new QTableWidget(this))
 {
     auto* layout = new QVBoxLayout(this);
@@ -121,7 +125,14 @@ ClashTab::ClashTab(const QString& directory, QWidget* parent, app::WorkerGroup* 
     controls->addStretch();
     controls->addWidget(stats_);
     layout->addLayout(controls);
-    auto* top = new QHBoxLayout;
+
+    auto* metricsView = new app::ValidationMetricsView(this);
+    connect(this, &ClashTab::validationMeasured, metricsView, &app::ValidationMetricsView::addSample);
+    auto* charts = new QHBoxLayout;
+    charts->addWidget(metricsView, 3);
+    charts->addWidget(new Chart(this), 2);
+    layout->addLayout(charts);
+
     auto* schedule = new QTableWidget(this);
     for (auto* table : {schedule, results_}) {
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -129,49 +140,154 @@ ClashTab::ClashTab(const QString& directory, QWidget* parent, app::WorkerGroup* 
         table->setAlternatingRowColors(true);
         table->verticalHeader()->hide();
         table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-        table->horizontalHeader()->setStretchLastSection(true);
     }
     schedule->setColumnCount(3);
     schedule->setHorizontalHeaderLabels({tr("Course"), tr("Day"), tr("Time")});
+    schedule->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     for (std::size_t i = 0; i < meetings.size(); ++i) {
         const auto m = meetings[i];
         append(schedule, {name(courses[i].id), m.day == 1 ? tr("Monday") : tr("Tuesday"),
                           timeOfDay(m.start) + " – " + timeOfDay(m.end)});
     }
-    top->addWidget(schedule, 1);
-    top->addWidget(new Chart(this), 1);
-    layout->addLayout(top, 1);
-    layout->addWidget(new QLabel(tr("Validation history"), this));
     results_->setObjectName("clashResults");
     results_->horizontalHeader()->setResizeContentsPrecision(24);
     results_->setColumnCount(4);
     results_->setHorizontalHeaderLabels({tr("Request"), tr("Student"), tr("Course"), tr("Validation")});
-    layout->addWidget(results_, 1);
+    results_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    results_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Interactive);
+    results_->horizontalHeader()->resizeSection(3, 155);
+    auto* timetable = new QVBoxLayout;
+    timetable->addWidget(new QLabel(tr("Course timetable"), this));
+    timetable->addWidget(schedule, 1);
+    auto* history = new QVBoxLayout;
+    history->addWidget(new QLabel(tr("Validation history"), this));
+    history->addWidget(results_, 1);
+    auto* tables = new QHBoxLayout;
+    tables->addLayout(timetable, 2);
+    tables->addLayout(history, 3);
+    layout->addLayout(tables, 1);
     layout->addWidget(status_);
 
     connect(policy, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int p) {
         process_.submit(encodeControl({Type::SetPolicy, static_cast<std::uint8_t>(p)}));
     });
     connect(&process_, &app::WorkerProcess::frameReceived, this, &ClashTab::receive);
-    connect(&process_, &app::WorkerProcess::channelError, status_, &QLabel::setText);
+    connect(&process_, &app::WorkerProcess::channelError, this, [this](const QString& error) {
+        status_->setText(error);
+        stopped_ = true;
+        publishMetrics(Clock::now());
+    });
     connect(&process_, &app::WorkerProcess::exited, this, [this, pid, policy](int) {
         pid->setText(tr("Stopped"));
         policy->setEnabled(false);
         activity_->clear();
         status_->setText(tr("Validation worker stopped. Restart the portal to resume registration."));
+        stopped_ = true;
         emit workerStopped();
+        publishMetrics(Clock::now());
     });
     if (!directory.isEmpty() && process_.start(group, app::WorkerRole::Clash)) {
         pid->setText(QString::number(process_.pid()));
     } else {
+        stopped_ = true;
         pid->setText(tr("Unavailable"));
         policy->setEnabled(false);
     }
+    if (group_) {
+        connect(group_, &app::WorkerGroup::changed, this, &ClashTab::updateWorkerState);
+    }
+    connect(&metricsTimer_, &QTimer::timeout, this, [this] { publishMetrics(Clock::now()); });
+    metricsTimer_.start(200);
+}
+
+ClashTab::~ClashTab()
+{
+    if (group_) {
+        disconnect(group_, nullptr, this, nullptr);
+    }
+}
+
+void ClashTab::updateWorkerState()
+{
+    const bool wasStopped = stopped_;
+    const bool wasPaused = paused_;
+    stopped_ |= std::any_of(group_->members().begin(), group_->members().end(), [](const auto& member) {
+        return member.state == app::WorkerState::Exited;
+    });
+    paused_ = group_->paused();
+    if (wasPaused && !paused_ && !stopped_) {
+        resumedAt_ = group_->resumedAt();
+        metrics_.recovering = !pending_.empty();
+        if (metrics_.recovering) {
+            metrics_.recoveryMs.reset();
+        }
+    }
+    if (paused_ || stopped_) {
+        metrics_.recovering = false;
+    }
+    if (paused_ != wasPaused || stopped_ != wasStopped) {
+        publishMetrics(Clock::now());
+    }
+}
+
+void ClashTab::readSnapshot(const Control& snapshot)
+{
+    const Clock::time_point workerAt{std::chrono::nanoseconds(snapshot.first)};
+    if (paused_ || stopped_ || workerAt < resumedAt_) {
+        return;
+    }
+
+    const auto now = Clock::now();
+    const auto checked = sampledClear_ + sampledClashes_;
+    rate_ = 0;
+    if (snapshotAt_ && *snapshotAt_ >= resumedAt_ && workerAt > *snapshotAt_
+        && workerAt - *snapshotAt_ <= staleAfter) {
+        rate_ = (checked - metrics_.clear - metrics_.clashes)
+            / std::chrono::duration<double>(workerAt - *snapshotAt_).count();
+    }
+    snapshotAt_ = workerAt;
+    metrics_.clear = sampledClear_;
+    metrics_.clashes = sampledClashes_;
+    metrics_.backlog = sampledBacklog_;
+    metrics_.peakBacklog = snapshot.third;
+    metrics_.meanWaitMs = checked ? sampledWaitNs_ / (checked * 1e6) : 0;
+
+    // A buffered snapshot can arrive after SIGCONT. Only a check timestamped
+    // after resume proves that the validator made forward progress.
+    if (metrics_.recovering) {
+        const Clock::time_point lastChecked{std::chrono::nanoseconds(snapshot.second)};
+        if (lastChecked >= resumedAt_) {
+            metrics_.recoveryMs = std::chrono::duration<double, std::milli>(now - resumedAt_).count();
+            metrics_.recovering = false;
+        } else if (pending_.empty()) {
+            metrics_.recovering = false;
+        }
+    }
+    publishMetrics(now);
+}
+
+void ClashTab::publishMetrics(Clock::time_point now)
+{
+    auto state = app::ValidationState::Waiting;
+    if (stopped_) {
+        state = app::ValidationState::Stopped;
+    } else if (paused_) {
+        state = app::ValidationState::Paused;
+    } else if (snapshotAt_) {
+        state = *snapshotAt_ < resumedAt_ || now - *snapshotAt_ > staleAfter
+            ? app::ValidationState::Stale : app::ValidationState::Live;
+    }
+    metrics_.time = now;
+    metrics_.pending = pending_.size();
+    metrics_.state = state;
+    metrics_.requestsPerSecond = state == app::ValidationState::Live ? rate_ : 0;
+    emit validationMeasured(metrics_);
 }
 
 void ClashTab::receive(const ipc::Frame& frame)
 {
     if (auto msg = ipc::decode(frame); msg && msg->type == ipc::MessageType::ValidationResult) {
+        pending_.erase(msg->requestId);
         append(results_, {QString::number(msg->requestId), QString::number(msg->studentId),
                           name(msg->courseId), msg->validation == ipc::ValidationStatus::Clear
                               ? tr("Clear") : tr("Clash with %1").arg(conflict_)});
@@ -199,7 +315,16 @@ void ClashTab::receive(const ipc::Frame& frame)
         status_->setText(tr("Ignored an invalid or duplicate request."));
         break;
     case Type::Backlog:
+        sampledBacklog_ = event->second;
         emit validationProgress(event->first, event->second, event->third);
+        break;
+    case Type::ValidationTotals:
+        sampledClear_ = event->first;
+        sampledClashes_ = event->second;
+        sampledWaitNs_ = event->third;
+        break;
+    case Type::ValidationSnapshot:
+        readSnapshot(*event);
         break;
     case Type::SetPolicy:
         break;

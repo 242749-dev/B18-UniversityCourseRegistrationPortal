@@ -247,6 +247,7 @@ std::uint64_t PortalTab::submitRegistration(std::uint64_t studentId, std::uint64
     requests_->setItem(row, 4, new QTableWidgetItem(QStringLiteral("—")));
     requests_->setItem(row, 5, new QTableWidgetItem(QStringLiteral("—")));
     setStatus(request.requestId, RequestState::Queued);
+    emit registrationSubmitted(request.requestId);
     return request.requestId;
 }
 
