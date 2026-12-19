@@ -8,6 +8,8 @@
 
 namespace b18::app {
 
+class LiveMetricsGraph;
+
 struct AllocationSample {
     std::chrono::steady_clock::time_point time;
     std::uint64_t processed = 0;
@@ -27,10 +29,9 @@ public:
     void addSample(const AllocationSample& sample);
 
 private:
-    class Graph;
     QLabel* totals_;
     QLabel* workload_;
-    Graph* graph_;
+    LiveMetricsGraph* graph_;
 };
 
 } // namespace b18::app

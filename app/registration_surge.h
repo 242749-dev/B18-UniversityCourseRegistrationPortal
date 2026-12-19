@@ -15,6 +15,7 @@ class QSpinBox;
 
 namespace b18::portal { class PortalTab; }
 namespace b18::seat { class SeatTab; }
+namespace b18::clash { class ClashTab; }
 
 namespace b18::app {
 
@@ -27,7 +28,8 @@ public:
         double activeSeconds = 0;
     };
 
-    RegistrationSurge(portal::PortalTab& portal, seat::SeatTab& seat, WorkerGroup& workers, QWidget* parent = nullptr);
+    RegistrationSurge(portal::PortalTab& portal, seat::SeatTab& seat, clash::ClashTab& clash,
+                      WorkerGroup& workers, QWidget* parent = nullptr);
     void finishSubmitting();
     Timing timing() const;
 

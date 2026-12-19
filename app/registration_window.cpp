@@ -20,7 +20,7 @@ RegistrationWindow::RegistrationWindow()
     portal_ = new portal::PortalTab(tabs, &workers_);
     seat_ = new seat::SeatTab(portal_->fifoDirectory(), tabs, &workers_);
     clash_ = new clash::ClashTab(portal_->fifoDirectory(), tabs, &workers_);
-    surge_ = new RegistrationSurge(*portal_, *seat_, workers_, tabs);
+    surge_ = new RegistrationSurge(*portal_, *seat_, *clash_, workers_, tabs);
     tabs->addTab(portal_, tr("Student Portal"));
     tabs->addTab(seat_, tr("Seat Allocator"));
     tabs->addTab(clash_, tr("Timetable Clash Checker"));
@@ -28,6 +28,12 @@ RegistrationWindow::RegistrationWindow()
     setCentralWidget(tabs);
 
     connect(portal_, &portal::PortalTab::allocationReceived, clash_, &clash::ClashTab::settle);
+    connect(portal_, &portal::PortalTab::registrationSubmitted, clash_, &clash::ClashTab::validationSubmitted);
+    connect(portal_, &portal::PortalTab::registrationFinished, clash_, [this](qulonglong id, bool interrupted) {
+        if (interrupted) {
+            clash_->validationInterrupted(id);
+        }
+    });
     connect(seat_, &seat::SeatTab::workerStopped, portal_, &portal::PortalTab::registrationUnavailable);
     connect(clash_, &clash::ClashTab::workerStopped, portal_, &portal::PortalTab::registrationUnavailable);
     connect(portal_, &portal::PortalTab::registrationFinished, this, [this] { finishClosing(); });

@@ -55,6 +55,8 @@ Run the Phase 7A regressions with `(cd build && ctest --output-on-failure -R 're
 
 The **Seat Allocator** and **Registration Surge** tabs share live session counters and 30-second throughput and queue graphs. The Surge tab also reports elapsed and active time for the current wave. See the [Phase 7B measurements](ALLOCATION_METRICS.md) for metric definitions, the six paired runs, and reproduction commands.
 
+The **Timetable Clash Checker** and **Registration Surge** tabs share live validation metrics and 30-second backlog and throughput graphs. See the [Phase 7C measurements](VALIDATION_METRICS.md) for the paired workloads and recovery timings.
+
 ## Directory layout
 
 | Path | Responsibility |

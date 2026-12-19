@@ -3,6 +3,7 @@
 #include <QObject>
 
 #include <array>
+#include <chrono>
 #include <sys/types.h>
 
 namespace b18::app {
@@ -23,6 +24,7 @@ public:
     const std::array<Member, 3>& members() const { return members_; }
     bool healthy() const;
     bool paused() const { return pauseRequested_; }
+    std::chrono::steady_clock::time_point resumedAt() const { return resumedAt_; }
     bool settled() const;
     bool setPaused(bool paused);
     void resumeForShutdown();
@@ -44,6 +46,7 @@ private:
     std::array<bool, 3> ready_{};
     pid_t pgid_ = -1;
     bool pauseRequested_ = false;
+    std::chrono::steady_clock::time_point resumedAt_{};
 };
 
 } // namespace b18::app

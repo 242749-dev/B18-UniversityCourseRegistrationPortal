@@ -1,5 +1,6 @@
 #include "registration_surge.h"
 
+#include "clash_tab.h"
 #include "course_catalog.h"
 #include "portal_tab.h"
 #include "seat_tab.h"
@@ -17,7 +18,7 @@
 namespace b18::app {
 
 RegistrationSurge::RegistrationSurge(portal::PortalTab& portal, seat::SeatTab& seat,
-                                     WorkerGroup& workers, QWidget* parent)
+                                     clash::ClashTab& clash, WorkerGroup& workers, QWidget* parent)
     : QWidget(parent), portal_(portal), workers_(workers), count_(new QSpinBox(this)),
       start_(new QPushButton(tr("Start surge"), this)), pause_(new QPushButton(tr("Pause workers"), this)),
       resume_(new QPushButton(tr("Resume workers"), this)), stop_(new QPushButton(tr("Stop generating requests"), this)),
@@ -62,8 +63,13 @@ RegistrationSurge::RegistrationSurge(portal::PortalTab& portal, seat::SeatTab& s
     message_->setWordWrap(true);
     layout->addWidget(message_);
     auto* metrics = new AllocationMetricsView(this);
-    layout->addWidget(metrics);
+    auto* validation = new ValidationMetricsView(this);
+    auto* liveMetrics = new QHBoxLayout;
+    liveMetrics->addWidget(metrics, 1);
+    liveMetrics->addWidget(validation, 1);
+    layout->addLayout(liveMetrics);
     layout->addStretch();
+    connect(&clash, &clash::ClashTab::validationMeasured, validation, &ValidationMetricsView::addSample);
     connect(&seat, &seat::SeatTab::allocationMeasured, metrics, &AllocationMetricsView::addSample);
     connect(&seat, &seat::SeatTab::allocationMeasured, this, &RegistrationSurge::updateTiming);
 

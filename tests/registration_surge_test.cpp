@@ -30,6 +30,9 @@ namespace {
 using b18::ipc::AllocationStatus;
 using b18::ipc::Frame;
 using b18::ipc::ValidationStatus;
+using b18::app::ValidationSample;
+using b18::app::ValidationState;
+using Clock = std::chrono::steady_clock;
 
 void require(bool condition, const char* message)
 {
@@ -187,7 +190,8 @@ void audit(TestWindow& window, int size, bool timetableProbes = true)
         const auto result = *b18::ipc::decode(frame);
         require(result.requestId > 0 && result.requestId <= static_cast<unsigned>(size)
                     && validatedIds.erase(result.requestId) == 1, "missing or duplicate outcome ID");
-        require(students.insert(result.studentId).second && result.validation == ValidationStatus::Clear,
+        require(students.insert(result.studentId).second && result.validation == ValidationStatus::Clear
+                    && window.requests->item(result.requestId - 1, 1)->text().toULongLong() == result.studentId,
                 "duplicate student or unexpected validation");
         const auto index = (result.requestId - 1) % b18::courses.size();
         require(result.courseId == b18::courses[index].id, "course changed in the pipeline");
@@ -206,14 +210,14 @@ void audit(TestWindow& window, int size, bool timetableProbes = true)
         }
     }
     require(waitlist->rowCount() == waitlistRow, "unexpected waitlist rows");
-    if (!timetableProbes) {
-        return;
-    }
     int totalAllocated = 0;
     for (std::size_t i = 0; i < allocated.size(); ++i) {
         require(allocated[i] == static_cast<int>(b18::seat::rules[i].capacity)
                     && allocated[i] + waiting[i] == size / 4, "seat capacity or cohort count differs");
         totalAllocated += allocated[i];
+    }
+    if (!timetableProbes) {
+        return;
     }
 
     // Check that the timetable kept allocated seats and released waitlisted reservations.
@@ -243,6 +247,10 @@ void wave(TestWindow& window, int size)
         require(until([&] { return window.requests->rowCount() > 0; }), "surge never submitted requests");
         for (int i = 0; i < 3; ++i) {
             window.pauseWorkers();
+            // Qt can still receive outcomes written before the workers stopped.
+            bool drained = false;
+            QTimer::singleShot(75, &window, [&] { drained = true; });
+            require(until([&] { return drained; }), "Qt did not drain buffered outcomes during pause");
             const auto received = window.outcomes.size();
             bool timerRan = false;
             QTimer::singleShot(75, &window, [&] { timerRan = true; });
@@ -294,14 +302,15 @@ void measure(TestWindow& window, int size, bool paused)
             const auto during = sample;
             const auto frozen = window.outcomes.size();
             const auto startHold = surge->timing();
-            require(until([&] { return hold.elapsed() >= 450; }), "pause hold timed out");
+            const auto verifyUntil = hold.elapsed() + 340;
+            require(until([&] { return hold.elapsed() >= verifyUntil; }), "pause hold timed out");
             const auto endHold = surge->timing();
-            require(heartbeatMs >= 0 && heartbeatMs < 200 && window.outcomes.size() == frozen
-                        && sample.paused && sample.requestsPerSecond == 0 && sample.processed == during.processed
-                        && sample.queue == during.queue
-                        && endHold.elapsedSeconds - startHold.elapsedSeconds >= 0.30
-                        && endHold.activeSeconds == startHold.activeSeconds,
-                    "workers progressed while paused, active time advanced, or Qt was unresponsive");
+            require(heartbeatMs >= 0 && heartbeatMs < 200, "Qt was unresponsive while the allocator was paused");
+            require(window.outcomes.size() == frozen, "registration outcomes arrived during the confirmed pause");
+            require(sample.paused && sample.requestsPerSecond == 0 && sample.processed == during.processed
+                        && sample.queue == during.queue, "allocator metrics changed during the confirmed pause");
+            require(endHold.elapsedSeconds - startHold.elapsedSeconds >= 0.30
+                        && endHold.activeSeconds == startHold.activeSeconds, "surge clocks disagreed during pause");
             slowestHeartbeatMs = std::max(slowestHeartbeatMs, heartbeatMs);
             window.resumeWorkers();
             require(until([&] { return window.outcomes.size() > frozen; }, 8000),
@@ -319,7 +328,7 @@ void measure(TestWindow& window, int size, bool paused)
     require(until([&] {
         return window.outcomes.size() == static_cast<unsigned>(size)
             && window.seatOutcomes.size() == static_cast<unsigned>(size) && sample.processed == static_cast<unsigned>(size)
-            && sample.pending == 0;
+            && sample.pending == 0 && window.checked == static_cast<unsigned>(size);
     }, 90000), "workload did not drain");
     const auto measured = sample;
     const auto [elapsed, active] = surge->timing();
@@ -363,8 +372,158 @@ void measure(TestWindow& window, int size, bool paused)
     QObject::disconnect(observer);
 }
 
+void checkValidationPanels(TestWindow& window)
+{
+    const auto* surge = window.findChild<b18::app::RegistrationSurge*>();
+    for (const char* name : {"validationTotals", "validationWorkload", "validationStatus"}) {
+        const auto* clashLabel = window.clash->findChild<QLabel*>(name);
+        const auto* surgeLabel = surge->findChild<QLabel*>(name);
+        require(clashLabel && surgeLabel && clashLabel->text() == surgeLabel->text(),
+                "validation metrics differ across panels");
+    }
+    require(window.clash->findChild<QWidget*>("validationLiveGraph")
+                && surge->findChild<QWidget*>("validationLiveGraph"), "validation graph missing");
+}
+
+void measureValidation(TestWindow& window, int size, bool paused)
+{
+    require(size == 100 || size == 500 || size == 1000, "invalid validation workload size");
+    ValidationSample sample{};
+    bool consistent = true;
+    bool sawRate = false;
+    std::optional<Clock::time_point> validatedAt;
+    const auto startedAt = Clock::now();
+    const auto elapsed = [startedAt](Clock::time_point time) {
+        return std::chrono::duration<double>(time - startedAt).count();
+    };
+    std::vector<ValidationSample> trace;
+    const auto observer = QObject::connect(window.clash, &b18::clash::ClashTab::validationMeasured, &window,
+        [&](const ValidationSample& latest) {
+            consistent = consistent && latest.clear >= sample.clear && latest.clear <= static_cast<unsigned>(size)
+                && latest.clashes == 0 && latest.peakBacklog >= latest.backlog
+                && latest.peakBacklog >= sample.peakBacklog && latest.meanWaitMs >= 0
+                && latest.requestsPerSecond >= 0;
+            sawRate |= latest.requestsPerSecond > 0;
+            if (latest.clear == static_cast<unsigned>(size) && !validatedAt) {
+                validatedAt = latest.time;
+            }
+            sample = latest;
+            trace.push_back(latest);
+        });
+    window.startWave(size);
+    if (paused) {
+        for (int percent : {10, 30, 55}) {
+            require(until([&] {
+                return sample.clear >= static_cast<unsigned>(size * percent / 100) && sample.pending > 0
+                    && sample.state == ValidationState::Live;
+            }, 90000), "validation did not reach pause checkpoint");
+            const auto before = sample;
+            window.pauseWorkers();
+            const auto during = sample;
+            const auto holdUntil = Clock::now() + std::chrono::milliseconds(450);
+            require(until([&] { return Clock::now() >= holdUntil; }), "pause hold timed out");
+            require(sample.state == ValidationState::Paused && sample.requestsPerSecond == 0
+                        && sample.pending > 0 && sample.clear == during.clear && sample.backlog == during.backlog
+                        && sample.peakBacklog == during.peakBacklog && sample.meanWaitMs == during.meanWaitMs,
+                    "worker metrics changed while the validation group was paused");
+            checkValidationPanels(window);
+            window.resumeWorkers();
+            require(until([&] {
+                return sample.state == ValidationState::Live && sample.clear > during.clear
+                    && sample.recoveryMs && sample.requestsPerSecond > 0;
+            }), "validation failed to recover after resume");
+            require(*sample.recoveryMs > 0 && *sample.recoveryMs < 4000, "invalid validation recovery time");
+            std::cout << "CHECKPOINT " << percent << ' ' << before.clear << ' ' << during.clear << ' ' << sample.clear
+                      << ' ' << before.pending << ' ' << during.pending << ' ' << sample.pending
+                      << ' ' << before.backlog << ' ' << during.backlog << ' ' << sample.backlog
+                      << ' ' << before.requestsPerSecond << ' ' << during.requestsPerSecond << ' '
+                      << sample.requestsPerSecond << ' ' << *sample.recoveryMs << '\n';
+        }
+    }
+    require(until([&] {
+        return validatedAt && sample.pending == 0 && sample.backlog == 0
+            && window.outcomes.size() == static_cast<unsigned>(size)
+            && window.seatOutcomes.size() == window.outcomes.size();
+    }, 90000), "validation workload did not drain");
+    require(consistent && sawRate && sample.peakBacklog > 0 && sample.meanWaitMs > 0,
+            "validation totals, throughput or queue metrics failed reconciliation");
+    require(paused == sample.recoveryMs.has_value(), "unexpected recovery at end of workload");
+    checkValidationPanels(window);
+    const auto allocationCount = std::count_if(window.outcomes.begin(), window.outcomes.end(), [](const Frame& frame) {
+        return b18::ipc::decode(frame)->allocation == AllocationStatus::Allocated;
+    });
+    require(allocationCount == 44, "unexpected number of allocations");
+    audit(window, size, false);
+    QObject::disconnect(observer);
+
+    std::cout << std::fixed << std::setprecision(6) << "VALIDATION_RESULT " << size << ' '
+              << (paused ? "paused" : "baseline") << ' ' << elapsed(*validatedAt) << ' '
+              << size / elapsed(*validatedAt) << ' ' << sample.clear << ' ' << sample.clashes << ' '
+              << sample.peakBacklog << ' ' << sample.meanWaitMs << ' ' << sample.pending << ' ' << sample.backlog
+              << ' ' << allocationCount << ' ' << size - allocationCount << '\n';
+    for (const auto& point : trace) {
+        std::cout << "TRACE " << elapsed(point.time) << ' ' << point.pending << ' ' << point.backlog
+                  << ' ' << point.requestsPerSecond << ' ' << static_cast<int>(point.state) << '\n';
+    }
+}
+
+void validationStale(TestWindow& window)
+{
+    ValidationSample sample;
+    const auto observer = QObject::connect(window.clash, &b18::clash::ClashTab::validationMeasured, &window,
+                                            [&](const ValidationSample& latest) { sample = latest; });
+    require(until([&] { return sample.state == ValidationState::Live; }), "worker did not report metrics");
+    require(kill(window.pids[2], SIGSTOP) == 0, "could not suspend the checker independently");
+    require(until([&] { return sample.state == ValidationState::Stale; })
+                && sample.requestsPerSecond == 0 && !sample.recoveryMs,
+            "missing worker heartbeat did not invalidate throughput");
+    checkValidationPanels(window);
+    require(window.clash->findChild<QLabel*>("validationStatus")->text().contains("stale"),
+            "stale worker metrics were not labeled");
+    require(window.portal->submitRegistration(8080, 101) && window.portal->submitRegistration(8080, 102),
+            "could not submit concurrent timetable probes");
+    require(until([&] { return sample.pending == 2; }), "pending validation did not grow while worker was stale");
+    require(kill(window.pids[2], SIGCONT) == 0, "could not continue the checker");
+    require(until([&] {
+        return sample.state == ValidationState::Live && sample.clear == 1 && sample.clashes == 1
+            && sample.pending == 0 && window.outcomes.size() == 2;
+    }), "checker did not report one successful validation and one rejected conflict");
+    require(window.outcomes == window.seatOutcomes
+                && b18::ipc::decode(window.outcomes[0])->allocation == AllocationStatus::Allocated
+                && b18::ipc::decode(window.outcomes[1])->allocation == AllocationStatus::Skipped,
+            "overlapping registrations were allocated");
+    checkValidationPanels(window);
+    QObject::disconnect(observer);
+}
+
+void validationFailure(TestWindow& window)
+{
+    ValidationSample sample;
+    const auto observer = QObject::connect(window.clash, &b18::clash::ClashTab::validationMeasured, &window,
+                                            [&](const ValidationSample& latest) { sample = latest; });
+    window.pauseWorkers();
+    window.startWave(100);
+    require(until([&] { return sample.pending > 0 && sample.state == ValidationState::Paused; }),
+            "pending validation grew invisible while paused");
+    window.stopButton->click();
+    const auto submitted = window.requests->rowCount();
+    require(kill(window.pids[2], SIGKILL) == 0, "could not inject validation worker failure");
+    require(until([&] {
+        return sample.state == ValidationState::Stopped && sample.pending == 0
+            && processState(window.pids[2]) == '\0';
+    }), "checker exit left stale requests pending");
+    require(sample.clear == 0 && sample.clashes == 0 && !sample.recoveryMs && window.outcomes.empty()
+                && window.progress->text().endsWith(QStringLiteral("Interrupted %1").arg(submitted)),
+            "validation failure counted interrupted work as resolved");
+    checkValidationPanels(window);
+    QObject::disconnect(observer);
+}
+
 void closePaused(TestWindow& window)
 {
+    ValidationSample validation;
+    const auto observer = QObject::connect(window.clash, &b18::clash::ClashTab::validationMeasured, &window,
+                                            [&](const ValidationSample& latest) { validation = latest; });
     window.pauseWorkers();
     window.startWave(1000);
     require(until([&] { return window.requests->rowCount() > 0; }), "surge did not queue while paused");
@@ -375,6 +534,11 @@ void closePaused(TestWindow& window)
     require(until([&] { return !window.isVisible(); }), "paused window did not close");
     require(window.requests->rowCount() == submitted && window.outcomes.size() == static_cast<unsigned>(submitted),
             "shutdown did not drain the submitted requests");
+    require(until([&] {
+        return validation.clear == static_cast<unsigned>(submitted) && validation.clashes == 0
+            && validation.pending == 0 && validation.backlog == 0;
+    }), "shutdown lost validation checks or left a backlog");
+    QObject::disconnect(observer);
 }
 
 void failPaused(TestWindow& window)
@@ -412,10 +576,22 @@ int main(int argc, char** argv)
             const QString scenario = QString::fromLocal8Bit(argv[1]);
             if (argc == 3) {
                 const QString mode = QString::fromLocal8Bit(argv[2]);
-                require(mode == "baseline" || mode == "paused", "unknown measurement mode");
-                measure(window, scenario.toInt(), mode == "paused");
+                if (mode == "validation-baseline" || mode == "validation-paused") {
+                    measureValidation(window, scenario.toInt(), mode == "validation-paused");
+                } else {
+                    require(mode == "baseline" || mode == "paused", "unknown measurement mode");
+                    measure(window, scenario.toInt(), mode == "paused");
+                }
                 window.close();
                 require(until([&] { return !window.isVisible(); }), "measured surge did not close");
+            } else if (scenario == "validation-stale" || scenario == "validation-failure") {
+                if (scenario == "validation-stale") {
+                    validationStale(window);
+                } else {
+                    validationFailure(window);
+                }
+                window.close();
+                require(until([&] { return !window.isVisible(); }), "validation scenario did not close");
             } else if (scenario == "close") {
                 closePaused(window);
             } else if (scenario == "failure") {

@@ -105,8 +105,12 @@ bool WorkerGroup::signalGroup(int signal) const
 
 bool WorkerGroup::setPaused(bool paused)
 {
+    const auto dispatchAt = std::chrono::steady_clock::now();
     if (!signalGroup(paused ? SIGSTOP : SIGCONT)) {
         return false;
+    }
+    if (!paused) {
+        resumedAt_ = dispatchAt;
     }
     pauseRequested_ = paused;
     emit changed();
@@ -127,6 +131,9 @@ void WorkerGroup::resumeMembers() const
 
 void WorkerGroup::resumeForShutdown()
 {
+    if (pauseRequested_) {
+        resumedAt_ = std::chrono::steady_clock::now();
+    }
     resumeMembers();
     pauseRequested_ = false;
     emit changed();
