@@ -4,14 +4,18 @@ Operating Systems Lab (CS-325L). The Qt Widgets application includes three worke
 
 ## Build and run
 
-Use Linux, GCC/G++ with C++17 support, CMake 3.16 or later, Qt 5.12 or later with Widgets, and POSIX threads. The Ubuntu 20.04 development packages are `build-essential`, `cmake`, and `qtbase5-dev`. The integration tests also use Python 3.
+Use Linux, GCC/G++ with C++17 support, CMake 3.16 or later, Qt 5.12 or later with Widgets, and POSIX threads. The default CMake configuration also requires Python 3 for the integration tests. Install the Ubuntu 20.04 packages, then build from the repository root.
 
 ```sh
-cmake -S . -B build
+sudo apt update
+sudo apt install build-essential cmake qtbase5-dev python3
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 (cd build && ctest --output-on-failure)
 ./build/b18_portal
 ```
+
+CTest configures the Qt tests for offscreen use. To smoke-test the built application without a desktop session, run `QT_QPA_PLATFORM=offscreen ./build/b18_portal --smoke-test`.
 
 Run the application from a desktop session. The Student Portal launches `b18_portal_worker` from the same directory as the Qt executable and displays its PID. Enter a student ID, choose a course, and submit one request or a batch of 2–100 distinct requests for that student and course. Scheduling starts as requests arrive, and FCFS/SJF selection applies to the next job the worker dispatches.
 
@@ -58,6 +62,8 @@ The **Seat Allocator** and **Registration Surge** tabs share live session counte
 The **Timetable Clash Checker** and **Registration Surge** tabs share live validation metrics and 30-second backlog and throughput graphs. See the [Phase 7C measurements](VALIDATION_METRICS.md) for the paired workloads and recovery timings.
 
 The [Phase 7D integration and performance report](SURGE_INTEGRATION.md) documents the shared design and compares registration throughput with and without worker pauses across three trials.
+
+The [Phase 8 QA report](FINAL_QA.md) records the application, repository, and xv6 acceptance checks.
 
 ## Directory layout
 
