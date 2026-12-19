@@ -145,6 +145,10 @@ if(BUILD_TESTING)
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 12)
     endforeach()
 
+    add_test(NAME surge_integration COMMAND b18_registration_surge_test 100 integration-check)
+    set_tests_properties(surge_integration PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30 RUN_SERIAL TRUE)
+
     add_test(NAME worker_group_ctrl_c COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/process_group_interrupt_test.py" "$<TARGET_FILE:b18_portal>")
     set_tests_properties(worker_group_ctrl_c PROPERTIES TIMEOUT 15)

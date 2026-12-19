@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QThread>
 #include <QTimer>
@@ -183,6 +184,7 @@ void audit(TestWindow& window, int size, bool timetableProbes = true)
     std::set<std::uint64_t> students;
     std::array<int, b18::courses.size()> allocated{};
     std::array<int, b18::courses.size()> waiting{};
+    constexpr auto firstSyntheticStudent = std::uint64_t{1} << 63;
     qulonglong allocatedStudent = 0;
     qulonglong waitingStudent = 0;
     int waitlistRow = 0;
@@ -191,6 +193,7 @@ void audit(TestWindow& window, int size, bool timetableProbes = true)
         require(result.requestId > 0 && result.requestId <= static_cast<unsigned>(size)
                     && validatedIds.erase(result.requestId) == 1, "missing or duplicate outcome ID");
         require(students.insert(result.studentId).second && result.validation == ValidationStatus::Clear
+                    && result.studentId == firstSyntheticStudent + result.requestId - 1
                     && window.requests->item(result.requestId - 1, 1)->text().toULongLong() == result.studentId,
                 "duplicate student or unexpected validation");
         const auto index = (result.requestId - 1) % b18::courses.size();
@@ -203,8 +206,9 @@ void audit(TestWindow& window, int size, bool timetableProbes = true)
             ++waiting[index];
             require(waitlistRow < waitlist->rowCount()
                         && waitlist->item(waitlistRow, 0)->text().toULongLong() == result.studentId
+                        && waitlist->item(waitlistRow, 1)->text() == QString::fromUtf8(b18::courses[index].name)
                         && waitlist->item(waitlistRow, 2)->text().toInt() == waiting[index],
-                    "incorrect per-course waitlist position or student");
+                    "incorrect waitlist position, course, or student");
             ++waitlistRow;
             if (index == 0) waitingStudent = result.studentId;
         }
@@ -385,6 +389,171 @@ void checkValidationPanels(TestWindow& window)
                 && surge->findChild<QWidget*>("validationLiveGraph"), "validation graph missing");
 }
 
+void measureIntegration(TestWindow& window, int size, bool paused, bool runProbes = false)
+{
+    require(size == 100 || size == 500 || size == 1000, "invalid integration workload size");
+    const auto target = static_cast<unsigned>(size);
+    auto* surge = window.findChild<b18::app::RegistrationSurge*>();
+    window.findChild<QTabWidget*>()->setCurrentWidget(surge);
+    b18::app::AllocationSample allocation{};
+    ValidationSample validation{};
+    std::optional<Clock::time_point> allocationEnd, validationEnd, firstAllocation, firstRegistration;
+    bool measuringRecovery = false;
+    bool sawAllocationRate = false;
+    bool sawValidationRate = false;
+    QObject observation;
+    QObject::connect(window.seat, &b18::seat::SeatTab::allocationMeasured, &observation,
+        [&](const b18::app::AllocationSample& sample) {
+            allocation = sample;
+            sawAllocationRate |= sample.requestsPerSecond > 0;
+            if (!allocationEnd && sample.processed == target) {
+                allocationEnd = sample.time;
+            }
+        });
+    QObject::connect(window.clash, &b18::clash::ClashTab::validationMeasured, &observation,
+        [&](const ValidationSample& sample) {
+            validation = sample;
+            sawValidationRate |= sample.requestsPerSecond > 0;
+            if (!validationEnd && sample.clear + sample.clashes == target) {
+                validationEnd = sample.time;
+            }
+        });
+    QObject::connect(window.seat, &b18::seat::SeatTab::allocationReceived, &observation, [&] {
+        if (measuringRecovery && !firstAllocation) {
+            firstAllocation = Clock::now();
+        }
+    });
+    QObject::connect(window.portal, &b18::portal::PortalTab::registrationFinished, &observation,
+        [&](qulonglong, bool interrupted) {
+            if (measuringRecovery && !interrupted && !firstRegistration) {
+                firstRegistration = Clock::now();
+            }
+        });
+
+    const auto startedAt = Clock::now();
+    window.startWave(size);
+    std::cout << std::fixed << std::setprecision(6);
+    if (paused) {
+        for (int percent : {10, 30, 55}) {
+            require(until([&] {
+                return window.outcomes.size() >= target * percent / 100 && validation.pending > 0
+                    && validation.state == ValidationState::Live;
+            }, 90000), "integration workload did not reach the pause checkpoint");
+            const auto resolvedBeforePause = window.outcomes.size();
+            window.pauseWorkers();
+            QElapsedTimer hold;
+            hold.start();
+            qint64 heartbeatMs = -1;
+            QTimer::singleShot(40, &observation, [&] { heartbeatMs = hold.elapsed(); });
+            require(until([&] { return hold.elapsed() >= 110; }), "Qt did not drain buffered outcomes");
+            const auto heldAllocation = allocation;
+            const auto heldValidation = validation;
+            const auto frozen = window.outcomes.size();
+            const auto frozenSeat = window.seatOutcomes.size();
+            const auto holdTiming = surge->timing();
+            const auto verifyUntil = hold.elapsed() + 340;
+            require(until([&] { return hold.elapsed() >= verifyUntil; }), "integration pause hold timed out");
+            require(heartbeatMs >= 0 && heartbeatMs < 200, "GUI heartbeat missed its pause deadline");
+            require(window.outcomes.size() == frozen && window.seatOutcomes.size() == frozenSeat,
+                    "outcomes changed during the confirmed group pause");
+            require(allocation.paused && allocation.requestsPerSecond == 0
+                        && allocation.processed == heldAllocation.processed && allocation.queue == heldAllocation.queue,
+                    "allocator metrics advanced during the confirmed group pause");
+            require(validation.state == ValidationState::Paused && validation.requestsPerSecond == 0
+                        && validation.clear == heldValidation.clear && validation.clashes == heldValidation.clashes
+                        && validation.backlog == heldValidation.backlog && validation.pending > 0,
+                    "validation metrics advanced during the confirmed group pause");
+            require(surge->timing().activeSeconds == holdTiming.activeSeconds,
+                    "active time advanced during the confirmed group pause");
+            checkValidationPanels(window);
+
+            firstAllocation.reset();
+            firstRegistration.reset();
+            measuringRecovery = true;
+            const auto heldMs = hold.elapsed();
+            const auto resumeAt = Clock::now();
+            window.resumeWorkers();
+            require(until([&] {
+                return firstAllocation && firstRegistration && !allocation.paused
+                    && allocation.processed > heldAllocation.processed && allocation.requestsPerSecond > 0
+                    && validation.state == ValidationState::Live && validation.clear > heldValidation.clear
+                    && validation.recoveryMs && validation.requestsPerSecond > 0;
+            }, 8000), "the pipeline and both live throughputs did not recover");
+            measuringRecovery = false;
+            const auto recovery = [resumeAt](Clock::time_point time) {
+                return std::chrono::duration<double, std::milli>(time - resumeAt).count();
+            };
+            std::cout << "PAUSE," << percent << ',' << resolvedBeforePause << ',' << heldMs << ',' << heartbeatMs
+                      << ',' << recovery(*firstAllocation) << ',' << *validation.recoveryMs << ','
+                      << recovery(*firstRegistration) << '\n';
+        }
+    }
+
+    require(until([&] {
+        return window.outcomes.size() == target && window.seatOutcomes.size() == target
+            && allocation.processed == target && allocation.pending == 0 && validation.clear == target
+            && validation.pending == 0 && window.validationBacklog == 0 && window.start->isEnabled();
+    }, 90000), "integrated surge did not drain");
+    const auto [elapsed, active] = surge->timing();
+    const auto allocated = allocation.allocated;
+    const auto waitlisted = allocation.waitlisted;
+    require(sawAllocationRate && sawValidationRate && allocation.peakQueue > 0 && validation.peakBacklog > 0
+                && allocation.queue == 0 && validation.backlog == 0 && validation.clashes == 0
+                && allocationEnd && validationEnd,
+            "both live metrics did not reconcile at completion");
+    require(window.portal->pendingRegistrations() == 0
+                && window.progress->text().contains(QStringLiteral("In flight 0   Resolved %1   Interrupted 0").arg(size))
+                && allocated == 44 && allocated + waitlisted == target,
+            "surge totals or outstanding registrations disagreed with worker totals");
+    require(active > 0 && (paused ? elapsed - active >= 1.35 : elapsed == active)
+                && validation.recoveryMs.has_value() == paused,
+            "elapsed, active, or recovery timing disagreed with experiment mode");
+    checkValidationPanels(window);
+    const auto* seatTotals = window.seat->findChild<QLabel*>("allocationTotals");
+    const auto* surgeTotals = surge->findChild<QLabel*>("allocationTotals");
+    require(seatTotals && surgeTotals && seatTotals->text() == surgeTotals->text()
+                && surge->findChild<QWidget*>("allocationLiveGraph"),
+            "allocator metrics did not reach the surge panel");
+    audit(window, size, false);
+
+    const auto stageSeconds = [startedAt](Clock::time_point time) {
+        return std::chrono::duration<double>(time - startedAt).count();
+    };
+    const auto allocationSeconds = stageSeconds(*allocationEnd);
+    const auto validationSeconds = stageSeconds(*validationEnd);
+    require(allocationSeconds > 0 && validationSeconds > 0, "invalid worker measurement interval");
+    std::cout << "TRIAL," << elapsed << ',' << active << ',' << size / elapsed << ','
+              << allocationSeconds << ',' << size / allocationSeconds << ','
+              << validationSeconds << ',' << size / validationSeconds << ','
+              << allocation.peakQueue << ',' << validation.peakBacklog << ','
+              << allocated << ',' << waitlisted << '\n';
+
+    if (runProbes) {
+        const auto student = window.requests->item(0, 1)->text().toULongLong();
+        require(window.portal->submitRegistration(student, 999) == 0 && window.requests->rowCount() == size,
+                "an unknown course entered the pipeline");
+        const auto repeatId = window.portal->submitRegistration(student, 101);
+        const auto clashId = window.portal->submitRegistration(student, 102);
+        require(repeatId && clashId, "could not submit duplicate and conflict probes");
+        require(until([&] {
+            return window.outcomes.size() == target + 2 && window.seatOutcomes.size() == target + 2
+                && allocation.processed == target + 2 && validation.clear == target + 1 && validation.clashes == 1
+                && allocation.pending == 0 && validation.pending == 0;
+        }), "duplicate and conflict probes did not drain");
+        require(allocation.allocated == allocated && allocation.waitlisted == waitlisted
+                    && window.outcomes == window.seatOutcomes && window.portal->pendingRegistrations() == 0,
+                "duplicate or conflicting registration changed the seat or waitlist totals");
+        const auto first = b18::ipc::decode(window.outcomes[target]);
+        const auto second = b18::ipc::decode(window.outcomes[target + 1]);
+        require(first && second && first->requestId != second->requestId, "missing or duplicate probe outcome");
+        for (const auto& result : {*first, *second}) {
+            require((result.requestId == repeatId && result.allocation == AllocationStatus::Allocated)
+                        || (result.requestId == clashId && result.allocation == AllocationStatus::Skipped),
+                    "duplicate or conflicting registration returned the wrong decision");
+        }
+    }
+}
+
 void measureValidation(TestWindow& window, int size, bool paused)
 {
     require(size == 100 || size == 500 || size == 1000, "invalid validation workload size");
@@ -522,8 +691,12 @@ void validationFailure(TestWindow& window)
 void closePaused(TestWindow& window)
 {
     ValidationSample validation;
-    const auto observer = QObject::connect(window.clash, &b18::clash::ClashTab::validationMeasured, &window,
-                                            [&](const ValidationSample& latest) { validation = latest; });
+    b18::app::AllocationSample allocation{};
+    QObject observation;
+    QObject::connect(window.seat, &b18::seat::SeatTab::allocationMeasured, &observation,
+                     [&](const b18::app::AllocationSample& latest) { allocation = latest; });
+    QObject::connect(window.clash, &b18::clash::ClashTab::validationMeasured, &observation,
+                     [&](const ValidationSample& latest) { validation = latest; });
     window.pauseWorkers();
     window.startWave(1000);
     require(until([&] { return window.requests->rowCount() > 0; }), "surge did not queue while paused");
@@ -536,9 +709,11 @@ void closePaused(TestWindow& window)
             "shutdown did not drain the submitted requests");
     require(until([&] {
         return validation.clear == static_cast<unsigned>(submitted) && validation.clashes == 0
-            && validation.pending == 0 && validation.backlog == 0;
-    }), "shutdown lost validation checks or left a backlog");
-    QObject::disconnect(observer);
+            && validation.pending == 0 && validation.backlog == 0
+            && allocation.processed == static_cast<unsigned>(submitted) && allocation.pending == 0;
+    }), "shutdown lost worker decisions or left a backlog");
+    require(window.outcomes == window.seatOutcomes && window.portal->pendingRegistrations() == 0,
+            "shutdown left outstanding registrations");
 }
 
 void failPaused(TestWindow& window)
@@ -578,6 +753,8 @@ int main(int argc, char** argv)
                 const QString mode = QString::fromLocal8Bit(argv[2]);
                 if (mode == "validation-baseline" || mode == "validation-paused") {
                     measureValidation(window, scenario.toInt(), mode == "validation-paused");
+                } else if (mode == "integration-baseline" || mode == "integration-paused" || mode == "integration-check") {
+                    measureIntegration(window, scenario.toInt(), mode != "integration-baseline", mode == "integration-check");
                 } else {
                     require(mode == "baseline" || mode == "paused", "unknown measurement mode");
                     measure(window, scenario.toInt(), mode == "paused");
