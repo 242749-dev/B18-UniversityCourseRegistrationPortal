@@ -39,7 +39,7 @@ The Student Portal retries unsent requests when a clash reader is unavailable. O
 
 The Seat Allocator discards incomplete validation frames when the timetable peer disconnects and reopens the FIFO. Results that could not be written to the Student Portal FIFO stay queued for another attempt when a reader reconnects. A result already written to the FIFO is not retransmitted.
 
-Linux `signalfd` handles interrupts outside signal-handler context. The Student Portal refreshes its statistics on `SIGUSR1`, and the Seat Allocator refreshes on `SIGUSR2`. Each worker wakes and joins its two POSIX threads on shutdown or GUI pipe loss. The Seat Allocator gives both threads a 1 MiB stack, uses a semaphore to wake the allocator for work, and protects queues and course state with a mutex. The GUI closes the pipes, signals the workers, and reaps them with `waitpid()` before removing the FIFO directory. A bounded shutdown grace period precedes escalation to `SIGKILL`.
+Linux `signalfd` receives `SIGINT` for graceful shutdown. The Student Portal registers a `sigaction()` handler for `SIGUSR1`, the Seat Allocator for `SIGUSR2`, and the Timetable Clash Checker for `SIGALRM`. Each handler sets a flag. The main worker thread unmasks its refresh signal while waiting in `ppoll()` and performs the refresh in normal execution. Each worker wakes and joins its two POSIX threads on shutdown or GUI pipe loss. The Seat Allocator gives both threads a 1 MiB stack, uses a semaphore to wake the allocator for work, and protects queues and course state with a mutex. The GUI closes the pipes, signals the workers, and reaps them with `waitpid()` before removing the FIFO directory. A bounded shutdown grace period precedes escalation to `SIGKILL`.
 
 ### Student Portal control frames
 
@@ -74,7 +74,7 @@ Seat control messages use the same layout with magic `B18S`. The worker also sen
 
 ### Timetable Clash Checker control frames
 
-The unnamed pipes use the same 32-byte control layout with magic `B18C` and version 1. Only the GUI sends SetPolicy. The receiver retries disconnected FIFOs, discards partial requests at EOF and keeps complete unsent validations in order. A semaphore wakes the validator, whose POSIX stack is 1 MiB. The main thread consumes SIGINT and periodic SIGALRM through signalfd.
+The unnamed pipes use the same 32-byte control layout with magic `B18C` and version 1. SetPolicy travels from the GUI to the worker. The receiver retries disconnected FIFOs, discards partial requests at EOF and keeps complete unsent validations in order. A semaphore wakes the validator, whose POSIX stack is 1 MiB. The `SIGALRM` handler flags a cache refresh, and the worker loop rearms the periodic alarm.
 
 | Type | Detail | Three unsigned fields |
 |---|---|---|
