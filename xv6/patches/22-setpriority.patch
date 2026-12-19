@@ -1,0 +1,387 @@
+diff --git a/Makefile b/Makefile
+index 09d790cf63ba05423a1fb60e98f93e2590088e25..9bb928f71c4e743b31e4401772bac1c21c67c309 100644
+--- a/Makefile
++++ b/Makefile
+@@ -175,6 +175,7 @@ UPROGS=\
+ 	_ln\
+ 	_ls\
+ 	_mkdir\
++	_prioritytest\
+ 	_rm\
+ 	_sh\
+ 	_stressfs\
+@@ -249,7 +250,7 @@ qemu-nox-gdb: fs.img xv6.img .gdbinit
+ 
+ EXTRA=\
+ 	mkfs.c ulib.c user.h cat.c echo.c forktest.c grep.c kill.c\
+-	ln.c ls.c mkdir.c rm.c stressfs.c usertests.c wc.c zombie.c\
++	ln.c ls.c mkdir.c prioritytest.c rm.c stressfs.c usertests.c wc.c zombie.c\
+ 	printf.c umalloc.c\
+ 	README dot-bochsrc *.pl toc.* runoff runoff1 runoff.list\
+ 	.gdbinit.tmpl gdbutil\
+diff --git a/defs.h b/defs.h
+index 82fb982837a6a8d879fea2ff6869d94e951dae2a..cbb603930e336e5feb8f6ddb07b23f215c505003 100644
+--- a/defs.h
++++ b/defs.h
+@@ -113,6 +113,7 @@ struct proc*    myproc();
+ void            pinit(void);
+ void            procdump(void);
+ void            scheduler(void) __attribute__((noreturn));
++int             setpriority(int);
+ void            sched(void);
+ void            setproc(struct proc*);
+ void            sleep(void*, struct spinlock*);
+diff --git a/param.h b/param.h
+index a7e90efff401373750c70adbf0a9e65fbb52b4d3..27596c51af8d3994f6c53108c17e02936d2af6c3 100644
+--- a/param.h
++++ b/param.h
+@@ -12,3 +12,6 @@
+ #define NBUF         (MAXOPBLOCKS*3)  // size of disk block cache
+ #define FSSIZE       1000  // size of file system in blocks
+ 
++#define PRIORITY_MIN      0
++#define PRIORITY_MAX      10
++#define PRIORITY_DEFAULT  5
+diff --git a/prioritytest.c b/prioritytest.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..ed1ded0bb6422eb6695d7fe13463a01aee23b729
+--- /dev/null
++++ b/prioritytest.c
+@@ -0,0 +1,171 @@
++#include "types.h"
++#include "user.h"
++#include "param.h"
++
++#define KEEP_PRIORITY (-1)
++#define RACE_TICKS 16
++
++struct worker {
++  int priority;
++  int invalid;
++  int reexec;
++};
++
++struct result {
++  int worker;
++  int batches;
++};
++
++static void
++fail(char *message)
++{
++  printf(2, "prioritytest FAIL: %s\n", message);
++  exit();
++}
++
++static void
++runworker(int index, int ready, int start, int results)
++{
++  int deadline;
++  char token = 'r';
++  struct result result = {index, 0};
++
++  if(write(ready, &token, 1) != 1)
++    fail("send ready");
++  close(ready);
++  if(read(start, &deadline, sizeof(deadline)) != sizeof(deadline))
++    fail("receive start");
++  close(start);
++
++  while(uptime() < deadline){
++    for(volatile int i = 0; i < 10000; i++)
++      ;
++    result.batches++;
++  }
++
++  if(write(results, &result, sizeof(result)) != sizeof(result))
++    fail("report work");
++  close(results);
++  exit();
++}
++
++static void
++startworker(struct worker worker, int index, int ready, int start, int results)
++{
++  if(worker.priority != KEEP_PRIORITY && setpriority(worker.priority) != 0)
++    fail("set worker priority");
++  if(worker.invalid && setpriority(worker.invalid) != -1)
++    fail("invalid worker priority was accepted");
++  if(worker.reexec){
++    int values[] = {index, ready, start, results};
++    // xv6 uses file descriptors 0 through 15.
++    char args[4][3];
++    char *argv[] = {"prioritytest", "--worker", args[0], args[1], args[2], args[3], 0};
++
++    for(int i = 0; i < 4; i++){
++      args[i][0] = '0' + values[i] / 10;
++      args[i][1] = '0' + values[i] % 10;
++      args[i][2] = 0;
++    }
++    exec("/prioritytest", argv);
++    fail("exec worker");
++  }
++  runworker(index, ready, start, results);
++}
++
++// winner is -1 for equal priorities, otherwise the worker expected to win
++// on a single CPU. Both workers receive the same deadline after reaching the gate.
++static void
++race(char *name, struct worker first, struct worker second, int winner, int smp)
++{
++  struct worker workers[] = {first, second};
++  int ready[2], start[2], results[2], pids[2], deadlines[2];
++  int batches[] = {-1, -1};
++  int firstpid, secondpid;
++  char token;
++
++  if(pipe(ready) < 0 || pipe(start) < 0 || pipe(results) < 0)
++    fail("create pipes");
++  for(int i = 0; i < 2; i++){
++    pids[i] = fork();
++    if(pids[i] < 0)
++      fail("fork worker");
++    if(pids[i] == 0){
++      close(ready[0]);
++      close(start[1]);
++      close(results[0]);
++      startworker(workers[i], i, ready[1], start[0], results[1]);
++    }
++  }
++
++  close(ready[1]);
++  close(start[0]);
++  close(results[1]);
++  for(int i = 0; i < 2; i++)
++    if(read(ready[0], &token, 1) != 1)
++      fail("wait for both workers");
++  close(ready[0]);
++
++  deadlines[0] = deadlines[1] = uptime() + RACE_TICKS;
++  if(write(start[1], deadlines, sizeof(deadlines)) != sizeof(deadlines))
++    fail("release both workers");
++  close(start[1]);
++
++  for(int i = 0; i < 2; i++){
++    struct result result;
++    if(read(results[0], &result, sizeof(result)) != sizeof(result)
++       || result.worker < 0 || result.worker > 1 || batches[result.worker] != -1)
++      fail("read unique worker results");
++    batches[result.worker] = result.batches;
++  }
++  close(results[0]);
++  firstpid = wait();
++  secondpid = wait();
++  if(!((firstpid == pids[0] && secondpid == pids[1])
++       || (firstpid == pids[1] && secondpid == pids[0])) || wait() != -1)
++    fail("reap both workers");
++
++  printf(1, "%s: %d / %d CPU batches in %d ticks\n", name, batches[0], batches[1], RACE_TICKS);
++  if(smp || winner == -1){
++    if(batches[0] <= 0 || batches[1] <= 0)
++      fail(name);
++  } else if(batches[winner] <= 0 || batches[1-winner] != 0){
++    fail(name);
++  }
++}
++
++int
++main(int argc, char *argv[])
++{
++  int smp = argc == 2 && strcmp(argv[1], "smp") == 0;
++  struct worker inherit = {KEEP_PRIORITY, 0, 0};
++
++  if(argc == 6 && strcmp(argv[1], "--worker") == 0)
++    runworker(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5]));
++  if(argc != 1 && !smp)
++    fail("usage: prioritytest [smp]");
++
++  race("default 5 beats 4", inherit, (struct worker){4, 0, 0}, 0, smp);
++  race("default 5 loses to 6", inherit, (struct worker){6, 0, 0}, 1, smp);
++
++  for(int priority = PRIORITY_MIN; priority <= PRIORITY_MAX; priority++)
++    if(setpriority(priority) != 0)
++      fail("valid priority was rejected");
++  if(setpriority(-2147483647 - 1) != -1 || setpriority(2147483647) != -1)
++    fail("extreme invalid arguments");
++  if(setpriority(PRIORITY_DEFAULT) != 0)
++    fail("restore default priority");
++
++  race("priority 0 vs 10", (struct worker){0, 0, 0}, (struct worker){10, 0, 0}, 1, smp);
++  race("equal priority 7", (struct worker){7, 0, 0}, (struct worker){7, 0, 0}, -1, smp);
++  race("reject -1 and keep 8", (struct worker){8, -1, 0}, (struct worker){6, 0, 0}, 0, smp);
++  race("reject 11 and keep 2", (struct worker){2, 11, 0}, (struct worker){4, 0, 0}, 1, smp);
++  race("exec keeps priority 8", (struct worker){8, 0, 1}, (struct worker){6, 0, 0}, 0, smp);
++
++  if(setpriority(8) != 0)
++    fail("set parent priority");
++  race("fork inherits priority 8", inherit, (struct worker){6, 0, 0}, 0, smp);
++
++  printf(1, "prioritytest PASS (%s)\n", smp ? "two CPUs" : "single CPU");
++  exit();
++}
+diff --git a/proc.c b/proc.c
+index 806b1b184b4e8333eb29f418157c96651b1f724f..91b2e010f5a966a972331ec05a27dd8d9024bfbc 100644
+--- a/proc.c
++++ b/proc.c
+@@ -10,6 +10,7 @@
+ struct {
+   struct spinlock lock;
+   struct proc proc[NPROC];
++  int next[PRIORITY_MAX + 1]; // Next slot to consider within each priority.
+ } ptable;
+ 
+ static struct proc *initproc;
+@@ -88,6 +89,7 @@ allocproc(void)
+ found:
+   p->state = EMBRYO;
+   p->pid = nextpid++;
++  p->priority = PRIORITY_DEFAULT;
+ 
+   release(&ptable.lock);
+ 
+@@ -214,6 +216,7 @@ fork(void)
+ 
+   acquire(&ptable.lock);
+ 
++  np->priority = curproc->priority;
+   np->state = RUNNABLE;
+ 
+   release(&ptable.lock);
+@@ -311,6 +314,43 @@ wait(void)
+   }
+ }
+ 
++int
++setpriority(int priority)
++{
++  if(priority < PRIORITY_MIN || priority > PRIORITY_MAX)
++    return -1;
++
++  acquire(&ptable.lock);
++  myproc()->priority = priority;
++  release(&ptable.lock);
++  return 0;
++}
++
++// Called with ptable.lock held. Each priority has an independent rotation.
++static struct proc*
++pickrunnable(void)
++{
++  struct proc *p;
++  int priority = PRIORITY_MIN - 1;
++  int offset, slot;
++
++  for(p = ptable.proc; p < &ptable.proc[NPROC]; p++)
++    if(p->state == RUNNABLE && p->priority > priority)
++      priority = p->priority;
++  if(priority < PRIORITY_MIN)
++    return 0;
++
++  for(offset = 0; offset < NPROC; offset++){
++    slot = (ptable.next[priority] + offset) % NPROC;
++    p = &ptable.proc[slot];
++    if(p->state == RUNNABLE && p->priority == priority){
++      ptable.next[priority] = (slot + 1) % NPROC;
++      return p;
++    }
++  }
++  return 0;
++}
++
+ //PAGEBREAK: 42
+ // Per-CPU process scheduler.
+ // Each CPU calls scheduler() after setting itself up.
+@@ -330,12 +370,8 @@ scheduler(void)
+     // Enable interrupts on this processor.
+     sti();
+ 
+-    // Loop over process table looking for process to run.
+     acquire(&ptable.lock);
+-    for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
+-      if(p->state != RUNNABLE)
+-        continue;
+-
++    if((p = pickrunnable()) != 0){
+       // Switch to chosen process.  It is the process's job
+       // to release ptable.lock and then reacquire it
+       // before jumping back to us.
+diff --git a/proc.h b/proc.h
+index 164711417999c474cd8411496f93fbc1a94eea15..51448cd5240beaa6a19912b6055268f743ef97c3 100644
+--- a/proc.h
++++ b/proc.h
+@@ -40,6 +40,7 @@ struct proc {
+   pde_t* pgdir;                // Page table
+   char *kstack;                // Bottom of kernel stack for this process
+   enum procstate state;        // Process state
++  int priority;                // Scheduling priority, protected by ptable.lock
+   int pid;                     // Process ID
+   struct proc *parent;         // Parent process
+   struct trapframe *tf;        // Trap frame for current syscall
+diff --git a/syscall.c b/syscall.c
+index ee8526160204d5a3917a28777af1ddb4f5a988c8..418a82c0ccee21c6929fa6713e20d1a3178a3974 100644
+--- a/syscall.c
++++ b/syscall.c
+@@ -103,6 +103,7 @@ extern int sys_unlink(void);
+ extern int sys_wait(void);
+ extern int sys_write(void);
+ extern int sys_uptime(void);
++extern int sys_setpriority(void);
+ 
+ static int (*syscalls[])(void) = {
+ [SYS_fork]    sys_fork,
+@@ -126,6 +127,7 @@ static int (*syscalls[])(void) = {
+ [SYS_link]    sys_link,
+ [SYS_mkdir]   sys_mkdir,
+ [SYS_close]   sys_close,
++[SYS_setpriority] sys_setpriority,
+ };
+ 
+ void
+diff --git a/syscall.h b/syscall.h
+index bc5f35651c0e0e6d79e60a80b778962429832aeb..86390e7a945166105ea9ba0c891b5c10ad158964 100644
+--- a/syscall.h
++++ b/syscall.h
+@@ -20,3 +20,4 @@
+ #define SYS_link   19
+ #define SYS_mkdir  20
+ #define SYS_close  21
++#define SYS_setpriority 22
+diff --git a/sysproc.c b/sysproc.c
+index 0686d295b6929896b2d9055bfda82ed98a3fdf80..4bb9824a208d8834a3d77ba7644ecaf24b5ef262 100644
+--- a/sysproc.c
++++ b/sysproc.c
+@@ -89,3 +89,13 @@ sys_uptime(void)
+   release(&tickslock);
+   return xticks;
+ }
++
++int
++sys_setpriority(void)
++{
++  int priority;
++
++  if(argint(0, &priority) < 0)
++    return -1;
++  return setpriority(priority);
++}
+diff --git a/user.h b/user.h
+index 4f99c52ba6c2380d64453462fb276382351a9157..3b3d130acaac3f2849fa1df2fd546b102d82892c 100644
+--- a/user.h
++++ b/user.h
+@@ -23,6 +23,7 @@ int getpid(void);
+ char* sbrk(int);
+ int sleep(int);
+ int uptime(void);
++int setpriority(int priority);
+ 
+ // ulib.c
+ int stat(const char*, struct stat*);
+diff --git a/usys.S b/usys.S
+index 8bfd8a1bc4ab9ebbee520f683a30b051f9af5a45..9ce48da310944b1ac4efd1ca705393c2e93b36ed 100644
+--- a/usys.S
++++ b/usys.S
+@@ -29,3 +29,4 @@ SYSCALL(getpid)
+ SYSCALL(sbrk)
+ SYSCALL(sleep)
+ SYSCALL(uptime)
++SYSCALL(setpriority)

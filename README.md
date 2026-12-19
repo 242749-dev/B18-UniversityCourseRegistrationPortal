@@ -53,4 +53,4 @@ Run the full suite sequentially with `(cd build && ctest --output-on-failure)` o
 | `modules/seat_allocator/` | Seat allocation and waiting list worker with Priority and Round Robin |
 | `modules/timetable_clash_checker/` | Timetable validation worker with FIFO/LRU caching |
 | `tests/` | Shared infrastructure tests |
-| `xv6/` | Planned kernel experiments with a separate build |
+| [`xv6/`](xv6/README.md) | Phase 6A baseline, QEMU setup, and scheduler patch plan |
