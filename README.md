@@ -1,6 +1,6 @@
 # B18 University Course Registration Portal
 
-Operating Systems Lab (CS-325L). The Qt Widgets application includes the Student Portal and Seat Allocator workers and the shared C++17 IPC protocol. Automated tests use a timetable validation fixture to connect the two workers.
+Operating Systems Lab (CS-325L). The Qt Widgets application includes three workers connected by the shared C++17 IPC protocol.
 
 ## Build and run
 
@@ -23,7 +23,7 @@ CTest covers the Phase 1 IPC format and Qt smoke test, deterministic scheduling 
 
 ## Seat Allocator
 
-The Seat Allocator tab displays the worker PID, thread activity, per-course capacity, request outcomes, and waiting lists. The worker receives validated registrations through `clash_to_seat` and sends the outcomes back to the Student Portal through `seat_to_portal`. Until a timetable validation peer is connected, Student Portal submissions wait for validation.
+The Seat Allocator tab displays the worker PID, thread activity, per-course capacity, request outcomes, and waiting lists. The worker receives validated registrations through `clash_to_seat` and sends the outcomes back to the Student Portal through `seat_to_portal`. Student Portal submissions wait for validation if the clash worker is unavailable.
 
 Priority scheduling selects the highest-priority ready course and keeps arrival order among equal priorities. Round Robin rotates ready requests after a 4 ms time slice. Course 101 has 10 seats. Once a course is full, new eligible students join its waiting list. A repeated request ID is ignored, and another request ID for the same student and course reuses that student's current allocation status without consuming another place. A timetable clash is returned as skipped.
 
@@ -31,14 +31,22 @@ Use **Run benchmark** to compare both policies on the same 12 jobs. The graph sh
 
 CTest verifies that 100 eligible registrations for course 101 produce 10 allocations and 90 waitlisted requests. It also covers both scheduling orders, duplicate and invalid input, FIFO reconnection, unnamed pipe loss, SIGINT shutdown, and worker failure. The Qt test routes Student Portal submissions through a validation fixture to the Seat Allocator and back, then writes the measured graph to `build/seat-performance.png`.
 
+## Timetable Clash Checker
+
+Submit course 101 and then 102 for the same student to see a clash. The sample timetable uses Monday 09:00–10:30 for 101, Monday 10:00–11:30 for 102, Tuesday 09:00–10:30 for 103 and Monday 10:30–12:00 for 104. Intervals exclude the end time, so 101 and 104 can both register. The checker compares different courses only. Repeat submissions for the same course retain the allocator's duplicate handling.
+
+The validator reserves each clear course in FIFO arrival order under a mutex. An overlapping request is rejected while a reservation is pending. A waitlist result releases that reservation, so the student can retry. The application keeps schedules in memory for one session. Restart the application after a worker failure.
+
+The live FIFO or LRU cache holds three student schedules. Switching policies resets the cache and its counters while retaining registrations. A miss loads one page from the backing timetable and counts as one simulated page fault. The graph runs both algorithms on the same fixed 24 student lookups from a cold cache at each capacity from one to six pages. Hover over the chart for the counts. The offscreen end-to-end test saves the graph to `build/clash-performance.png` and verifies the three workers together, including seat counts and clash worker failure.
+
 ## Directory layout
 
 | Path | Responsibility |
 |---|---|
-| `app/` | Shared Qt main window, Student Portal and Seat Allocator tabs, worker supervision, and performance charts |
+| `app/` | Shared Qt main window, three module tabs, worker supervision, and performance charts |
 | `common/ipc/` | Qt-independent IPC types, serialization, and [protocol](common/ipc/README.md) |
 | `modules/student_portal/` | Student registration queue, scheduler, worker process, and Qt control frames |
 | `modules/seat_allocator/` | Seat allocation and waiting list worker with Priority and Round Robin |
-| `modules/timetable_clash_checker/` | Planned timetable validation worker with FIFO/LRU caching |
+| `modules/timetable_clash_checker/` | Timetable validation worker with FIFO/LRU caching |
 | `tests/` | Shared infrastructure tests |
 | `xv6/` | Planned kernel experiments with a separate build |

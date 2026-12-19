@@ -1,33 +1,17 @@
+#include "clash_tab.h"
 #include "portal_tab.h"
 #include "seat_tab.h"
 
 #include <QApplication>
-#include <QLabel>
 #include <QMainWindow>
 #include <QSocketNotifier>
 #include <QString>
 #include <QTabWidget>
 #include <QTimer>
-#include <QVBoxLayout>
 
 #include <csignal>
 #include <iostream>
 #include <sys/signalfd.h>
-
-namespace {
-
-void addModuleTab(QTabWidget& tabs, const QString& name, const QString& description)
-{
-    auto* page = new QWidget(&tabs);
-    auto* layout = new QVBoxLayout(page);
-    auto* label = new QLabel(description, page);
-    label->setWordWrap(true);
-    layout->addWidget(label);
-    layout->addStretch();
-    tabs.addTab(page, name);
-}
-
-} // namespace
 
 int main(int argc, char* argv[])
 {
@@ -61,8 +45,9 @@ int main(int argc, char* argv[])
     tabs->addTab(portal, QStringLiteral("Student Portal"));
     auto* seat = new b18::seat::SeatTab(portal->fifoDirectory(), tabs);
     tabs->addTab(seat, QStringLiteral("Seat Allocator"));
-    addModuleTab(*tabs, QStringLiteral("Timetable Clash Checker"),
-                 QStringLiteral("Timetable conflict validation · FIFO and LRU"));
+    auto* clash = new b18::clash::ClashTab(portal->fifoDirectory(), tabs);
+    QObject::connect(seat, &b18::seat::SeatTab::allocationReceived, clash, &b18::clash::ClashTab::settle);
+    tabs->addTab(clash, QStringLiteral("Timetable Clash Checker"));
     window.setCentralWidget(tabs);
     window.show();
 
@@ -84,7 +69,8 @@ int main(int argc, char* argv[])
     }
 
     const int result = application.exec();
-    // The Student Portal owns the FIFO directory shared by both workers.
+    // The Student Portal owns the FIFO directory shared by all three workers.
+    delete clash;
     delete seat;
     return result;
 }

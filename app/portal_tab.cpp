@@ -67,6 +67,7 @@ PortalTab::PortalTab(QWidget* parent)
     chart_->setAccessibleName(tr("Measured FCFS and SJF benchmark results"));
     student_->setPlaceholderText(tr("Enter a numeric student ID"));
     student_->setObjectName(QStringLiteral("portalStudentId"));
+    course_->setObjectName(QStringLiteral("portalCourse"));
     pid_->setObjectName(QStringLiteral("portalWorkerPid"));
     requests_->setObjectName(QStringLiteral("portalRequests"));
     batchSize_->setObjectName(QStringLiteral("portalBatchSize"));
