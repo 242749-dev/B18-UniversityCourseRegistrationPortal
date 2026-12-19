@@ -1,6 +1,7 @@
 #include "control.h"
 #include "timetable.h"
 #include "ipc/pipe_channel.h"
+#include "worker_signals.h"
 
 #include <atomic>
 #include <chrono>
@@ -16,6 +17,16 @@
 #include <unordered_set>
 
 namespace b18::clash {
+namespace {
+
+volatile std::sig_atomic_t refreshRequested = 0;
+
+void requestCacheStats(int) noexcept
+{
+    refreshRequested = 1;
+}
+
+} // namespace
 
 using ipc::FileDescriptor;
 using ipc::IoResult;
@@ -27,15 +38,13 @@ public:
 
     int run()
     {
-        sigset_t mask;
-        sigemptyset(&mask);
-        sigaddset(&mask, SIGINT);
-        sigaddset(&mask, SIGALRM);
-        if (pthread_sigmask(SIG_BLOCK, &mask, nullptr) || signal(SIGPIPE, SIG_IGN) == SIG_ERR
+        sigset_t interruptMask, waitMask;
+        if (!configureWorkerSignals(SIGALRM, requestCacheStats, interruptMask, waitMask)
+            || signal(SIGPIPE, SIG_IGN) == SIG_ERR
             || !nonblocking(STDIN_FILENO) || !nonblocking(STDOUT_FILENO)) {
             return 1;
         }
-        FileDescriptor signals(signalfd(-1, &mask, SFD_CLOEXEC));
+        FileDescriptor signals(signalfd(-1, &interruptMask, SFD_NONBLOCK | SFD_CLOEXEC));
         if (!signals || sem_init(&pending_, 0, 0)) {
             return 1;
         }
@@ -57,14 +66,20 @@ public:
         if (running) {
             alarm(1);
             pollfd event{signals.get(), POLLIN, 0};
+            constexpr timespec timeout{0, 50'000'000};
             while (!stop_) {
-                const int count = poll(&event, 1, 50);
+                const int count = ppoll(&event, 1, &timeout, &waitMask);
                 if (count < 0 && errno != EINTR) break;
-                if (count <= 0) continue;
-                signalfd_siginfo info{};
-                if (read(signals.get(), &info, sizeof(info)) != sizeof(info) || info.ssi_signo == SIGINT) break;
-                report_ = true;
-                alarm(1);
+                if (count > 0) {
+                    signalfd_siginfo interrupt{};
+                    if (read(signals.get(), &interrupt, sizeof(interrupt)) != sizeof(interrupt)
+                        || interrupt.ssi_signo == SIGINT) break;
+                }
+                if (refreshRequested) {
+                    refreshRequested = 0;
+                    report_ = true;
+                    alarm(1);
+                }
             }
             alarm(0);
         }

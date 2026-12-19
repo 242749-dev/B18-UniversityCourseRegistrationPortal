@@ -116,6 +116,13 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_shutdown_test.py" ${B18_WORKERS})
     set_tests_properties(worker_shutdown PROPERTIES TIMEOUT 20)
 
+    foreach(worker IN ITEMS portal seat clash)
+        add_test(NAME ${worker}_signal_refresh COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_signal_test.py"
+            "${worker}" "$<TARGET_FILE:b18_${worker}_worker>")
+        set_tests_properties(${worker}_signal_refresh PROPERTIES TIMEOUT 15)
+    endforeach()
+
     add_executable(b18_registration_surge_test tests/registration_surge_test.cpp)
     target_include_directories(b18_registration_surge_test PRIVATE app modules)
     target_link_libraries(b18_registration_surge_test PRIVATE b18_portal_ui)
