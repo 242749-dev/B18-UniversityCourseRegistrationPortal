@@ -186,7 +186,7 @@ private:
 
     void reportStats()
     {
-        std::array<Control, courses.size() + 2> snapshot{};
+        std::array<Control, courses.size() + 4> snapshot{};
         {
             std::lock_guard<std::mutex> lock(mutex_);
             std::uint8_t activity = ReceiverActive;
@@ -205,6 +205,12 @@ private:
                 snapshot[index + 2] = {ControlType::CourseStats, 0, courses[index].id,
                                        seats_[index].occupied, seats_[index].waiting};
             }
+            // Both metrics frames come from the same locked snapshot.
+            snapshot[snapshot.size() - 2] = {ControlType::AllocationQueue,
+                static_cast<std::uint8_t>(busy_ && !comparing_), peakQueue_,
+                static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count())};
+            snapshot.back() = {ControlType::AllocationTotals, 0, allocated_, waitlisted_, totalWaitingUs_};
         }
         // Do not block SIGINT processing when the GUI's pipe is full.
         for (const auto& control : snapshot) {
@@ -359,6 +365,7 @@ private:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 jobs_.push_back(makeJob(*request, course, arrival));
+                peakQueue_ = std::max(peakQueue_, jobs_.size());
             }
             sem_post(&pending_);
         }
@@ -421,11 +428,13 @@ private:
                 duplicate = !inserted;
                 if (inserted) {
                     ++(available ? course.occupied : course.waiting);
+                    ++(available ? allocated_ : waitlisted_);
                 }
             }
             frame = *ipc::encode(result);
             outgoing_.push_back(frame);
             ++completed_;
+            totalWaitingUs_ += std::chrono::duration_cast<std::chrono::microseconds>(job.waiting).count();
             busy_ = false;
         }
         wake(resultsReady_.get());
@@ -486,6 +495,7 @@ private:
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     jobs_.push_back(*job);
+                    peakQueue_ = std::max(peakQueue_, jobs_.size());
                     busy_ = false;
                 }
                 sem_post(&pending_);
@@ -552,6 +562,10 @@ private:
     bool comparing_ = false;
     bool busy_ = false;
     std::uint64_t completed_ = 0;
+    std::uint64_t allocated_ = 0;
+    std::uint64_t waitlisted_ = 0;
+    std::uint64_t totalWaitingUs_ = 0;
+    std::size_t peakQueue_ = 0;
     std::size_t stackSize_ = 0;
 };
 

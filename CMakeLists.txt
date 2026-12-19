@@ -30,7 +30,7 @@ target_link_libraries(b18_clash_worker PRIVATE b18_ipc Threads::Threads)
 
 add_library(b18_portal_ui
     app/clash_tab.cpp app/portal_process.cpp app/portal_tab.cpp app/seat_tab.cpp
-    app/registration_surge.cpp app/registration_window.cpp app/worker_group.cpp)
+    app/allocation_metrics.cpp app/registration_surge.cpp app/registration_window.cpp app/worker_group.cpp)
 set_target_properties(b18_portal_ui PROPERTIES AUTOMOC ON)
 target_link_libraries(b18_portal_ui PUBLIC Qt5::Widgets b18_ipc PRIVATE b18_portal_scheduling Threads::Threads)
 
@@ -123,6 +123,15 @@ if(BUILD_TESTING)
         add_test(NAME registration_surge_${scenario} COMMAND b18_registration_surge_test ${scenario})
         set_tests_properties(registration_surge_${scenario} PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 110)
+    endforeach()
+
+    foreach(size IN ITEMS 100 500 1000)
+        foreach(mode IN ITEMS baseline paused)
+            add_test(NAME allocation_metrics_${size}_${mode}
+                COMMAND b18_registration_surge_test ${size} ${mode})
+            set_tests_properties(allocation_metrics_${size}_${mode} PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 110 RUN_SERIAL TRUE)
+        endforeach()
     endforeach()
 
     add_test(NAME worker_group_ctrl_c COMMAND "${Python3_EXECUTABLE}" -B

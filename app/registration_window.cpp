@@ -20,7 +20,7 @@ RegistrationWindow::RegistrationWindow()
     portal_ = new portal::PortalTab(tabs, &workers_);
     seat_ = new seat::SeatTab(portal_->fifoDirectory(), tabs, &workers_);
     clash_ = new clash::ClashTab(portal_->fifoDirectory(), tabs, &workers_);
-    surge_ = new RegistrationSurge(*portal_, workers_, tabs);
+    surge_ = new RegistrationSurge(*portal_, *seat_, workers_, tabs);
     tabs->addTab(portal_, tr("Student Portal"));
     tabs->addTab(seat_, tr("Seat Allocator"));
     tabs->addTab(clash_, tr("Timetable Clash Checker"));

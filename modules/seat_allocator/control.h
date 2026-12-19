@@ -6,7 +6,8 @@
 namespace b18::seat {
 
 enum class ControlType : std::uint8_t {
-    SetPolicy = 1, Compare, Stats, CourseStats, Queued, Notice, Comparison, OutputStats, WaitlistPosition
+    SetPolicy = 1, Compare, Stats, CourseStats, Queued, Notice, Comparison, OutputStats, WaitlistPosition,
+    AllocationQueue, AllocationTotals
 };
 
 enum class Notice : std::uint8_t {
@@ -26,6 +27,10 @@ struct Control {
     std::uint64_t third = 0;
 };
 
+// AllocationQueue extends Stats with the in-service flag, peak depth, and
+// monotonic snapshot time in microseconds.
+// AllocationTotals completes the snapshot with allocated, waitlisted, and
+// cumulative queue wait in microseconds.
 inline constexpr std::array<std::uint8_t, 5> controlHeader{{'B', '1', '8', 'S', 1}};
 
 inline ipc::Frame encodeControl(const Control& control)
@@ -35,7 +40,7 @@ inline ipc::Frame encodeControl(const Control& control)
 
 inline std::optional<Control> decodeControl(const ipc::Frame& frame)
 {
-    return ipc::decodeControl<Control>(frame, controlHeader, static_cast<std::uint8_t>(ControlType::WaitlistPosition));
+    return ipc::decodeControl<Control>(frame, controlHeader, static_cast<std::uint8_t>(ControlType::AllocationTotals));
 }
 
 } // namespace b18::seat

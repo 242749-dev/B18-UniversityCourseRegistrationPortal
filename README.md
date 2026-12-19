@@ -53,6 +53,8 @@ The live metric signals for later phases are `SeatTab::allocationProgress(proces
 
 Run the Phase 7A regressions with `(cd build && ctest --output-on-failure -R 'registration_surge|worker_group_ctrl_c')`.
 
+The **Seat Allocator** and **Registration Surge** tabs share live session counters and 30-second throughput and queue graphs. The Surge tab also reports elapsed and active time for the current wave. See the [Phase 7B measurements](ALLOCATION_METRICS.md) for metric definitions, the six paired runs, and reproduction commands.
+
 ## Directory layout
 
 | Path | Responsibility |
