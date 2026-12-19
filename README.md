@@ -65,6 +65,8 @@ The [Phase 7D integration and performance report](SURGE_INTEGRATION.md) document
 
 The [Phase 8 QA report](FINAL_QA.md) records the application, repository, and xv6 acceptance checks.
 
+The [Phase 9 final report](docs/final-report/README.md) includes the submission PDF, editable report, and supporting evidence.
+
 ## Directory layout
 
 | Path | Responsibility |

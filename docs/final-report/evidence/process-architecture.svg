@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1070" height="510" viewBox="0 0 1070 510">
+<rect x="0" y="0" width="1070" height="510" rx="0" fill="#ffffff" stroke="none" stroke-width="1.6"/>
+<rect x="52" y="22" width="966" height="100" rx="12" fill="#edf4fa" stroke="#90a4b8" stroke-width="1.6"/>
+<text x="535.0" y="51" font-family="Liberation Sans" font-size="20" font-weight="bold" fill="#182b43" text-anchor="middle">Qt application process</text>
+<text x="535.0" y="76" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">Student Portal · Seat Allocator · Timetable Clash Checker · Registration Surge</text>
+<text x="535.0" y="97" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">QSocketNotifier, timers and worker supervision</text>
+<rect x="25" y="182" width="1020" height="300" rx="14" fill="#f5f8fc" stroke="#aebdca" stroke-width="1.6"/>
+<text x="48" y="216" font-family="Liberation Sans" font-size="16" font-weight="bold" fill="#225c85" text-anchor="start">WORKER PROCESS GROUP  ·  PGID IS THE PORTAL WORKER PID</text>
+<polyline points="169.00,128.00 169.00,262.00" fill="none" stroke="#90a4b8" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 5"/>
+<polygon points="169.00,262.00 174.00,250.00 164.00,250.00" fill="#90a4b8"/>
+<polyline points="179.00,261.00 179.00,128.00" fill="none" stroke="#90a4b8" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 5"/>
+<polygon points="179.00,128.00 174.00,140.00 184.00,140.00" fill="#90a4b8"/>
+<polyline points="533.00,128.00 533.00,262.00" fill="none" stroke="#90a4b8" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 5"/>
+<polygon points="533.00,262.00 538.00,250.00 528.00,250.00" fill="#90a4b8"/>
+<polyline points="543.00,261.00 543.00,128.00" fill="none" stroke="#90a4b8" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 5"/>
+<polygon points="543.00,128.00 538.00,140.00 548.00,140.00" fill="#90a4b8"/>
+<polyline points="896.00,128.00 896.00,262.00" fill="none" stroke="#90a4b8" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 5"/>
+<polygon points="896.00,262.00 901.00,250.00 891.00,250.00" fill="#90a4b8"/>
+<polyline points="906.00,261.00 906.00,128.00" fill="none" stroke="#90a4b8" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 5"/>
+<polygon points="906.00,128.00 901.00,140.00 911.00,140.00" fill="#90a4b8"/>
+<rect x="320" y="142" width="430" height="32" rx="0" fill="#ffffff" stroke="none" stroke-width="1.6"/>
+<text x="535" y="165" font-family="Liberation Sans" font-size="18" font-weight="bold" fill="#225c85" text-anchor="middle">Two unnamed pipes per worker  ·  stdin and stdout</text>
+<rect x="48" y="266" width="244" height="102" rx="12" fill="#edf4fa" stroke="#90a4b8" stroke-width="1.6"/>
+<text x="170.0" y="295" font-family="Liberation Sans" font-size="20" font-weight="bold" fill="#182b43" text-anchor="middle">Student Portal</text>
+<text x="170.0" y="320" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">Receiver and scheduler</text>
+<text x="170.0" y="341" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">FCFS or SJF</text>
+<rect x="410" y="266" width="244" height="102" rx="12" fill="#edf4fa" stroke="#90a4b8" stroke-width="1.6"/>
+<text x="532.0" y="295" font-family="Liberation Sans" font-size="20" font-weight="bold" fill="#182b43" text-anchor="middle">Clash Checker</text>
+<text x="532.0" y="320" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">Receiver and validator</text>
+<text x="532.0" y="341" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">FIFO or LRU</text>
+<rect x="774" y="266" width="244" height="102" rx="12" fill="#edf4fa" stroke="#90a4b8" stroke-width="1.6"/>
+<text x="896.0" y="295" font-family="Liberation Sans" font-size="20" font-weight="bold" fill="#182b43" text-anchor="middle">Seat Allocator</text>
+<text x="896.0" y="320" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">Receiver and allocator</text>
+<text x="896.0" y="341" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">Priority or Round Robin</text>
+<polyline points="295.00,321.00 405.00,321.00" fill="none" stroke="#225c85" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="405.00,321.00 393.00,316.00 393.00,326.00" fill="#225c85"/>
+<polyline points="657.00,321.00 769.00,321.00" fill="none" stroke="#225c85" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="769.00,321.00 757.00,316.00 757.00,326.00" fill="#225c85"/>
+<text x="350" y="304" font-family="Liberation Mono" font-size="13" font-weight="normal" fill="#225c85" text-anchor="middle">portal_to_clash</text>
+<text x="713" y="304" font-family="Liberation Mono" font-size="13" font-weight="normal" fill="#225c85" text-anchor="middle">clash_to_seat</text>
+<polyline points="896.00,372.00 896.00,431.00 169.00,431.00 169.00,372.00" fill="none" stroke="#225c85" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="169.00,372.00 164.00,384.00 174.00,384.00" fill="#225c85"/>
+<rect x="431" y="415" width="208" height="30" rx="0" fill="#f5f8fc" stroke="none" stroke-width="1.6"/>
+<text x="535" y="436" font-family="Liberation Mono" font-size="17" font-weight="bold" fill="#225c85" text-anchor="middle">seat_to_portal</text>
+<text x="535" y="469" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">Qt forwards the matched seat result to the checker to settle the reservation.</text>
+</svg>

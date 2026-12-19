@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1070" height="343" viewBox="0 0 1070 343">
+<rect x="0" y="0" width="1070" height="343" rx="0" fill="#ffffff" stroke="none" stroke-width="1.6"/>
+<text x="26" y="27" font-family="Liberation Sans" font-size="17" font-weight="bold" fill="#225c85" text-anchor="start">REFRESH PATH</text>
+<rect x="26" y="44" width="208" height="105" rx="12" fill="#edf4fa" stroke="#90a4b8" stroke-width="1.6"/>
+<text x="130.0" y="73" font-family="Liberation Sans" font-size="20" font-weight="bold" fill="#182b43" text-anchor="middle">Refresh signal</text>
+<text x="130.0" y="98" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">SIGUSR1 / SIGUSR2</text>
+<text x="130.0" y="119" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">or SIGALRM</text>
+<rect x="296" y="44" width="208" height="105" rx="12" fill="#edf4fa" stroke="#90a4b8" stroke-width="1.6"/>
+<text x="400.0" y="73" font-family="Liberation Sans" font-size="20" font-weight="bold" fill="#182b43" text-anchor="middle">sigaction callback</text>
+<text x="400.0" y="98" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">Set a sig_atomic_t</text>
+<text x="400.0" y="119" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">refresh flag</text>
+<rect x="566" y="44" width="208" height="105" rx="12" fill="#edf4fa" stroke="#90a4b8" stroke-width="1.6"/>
+<text x="670.0" y="73" font-family="Liberation Sans" font-size="20" font-weight="bold" fill="#182b43" text-anchor="middle">Worker loop</text>
+<text x="670.0" y="98" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">ppoll returns</text>
+<text x="670.0" y="119" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">process the flag</text>
+<rect x="836" y="44" width="208" height="105" rx="12" fill="#edf4fa" stroke="#90a4b8" stroke-width="1.6"/>
+<text x="940.0" y="73" font-family="Liberation Sans" font-size="20" font-weight="bold" fill="#182b43" text-anchor="middle">GUI update</text>
+<text x="940.0" y="98" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">Report through</text>
+<text x="940.0" y="119" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">the worker pipe</text>
+<polyline points="238.00,97.00 291.00,97.00" fill="none" stroke="#225c85" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="291.00,97.00 279.00,92.00 279.00,102.00" fill="#225c85"/>
+<polyline points="508.00,97.00 561.00,97.00" fill="none" stroke="#225c85" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="561.00,97.00 549.00,92.00 549.00,102.00" fill="#225c85"/>
+<polyline points="778.00,97.00 831.00,97.00" fill="none" stroke="#225c85" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="831.00,97.00 819.00,92.00 819.00,102.00" fill="#225c85"/>
+<text x="26" y="194" font-family="Liberation Sans" font-size="17" font-weight="bold" fill="#16796f" text-anchor="start">SHUTDOWN PATH</text>
+<rect x="26" y="211" width="208" height="105" rx="12" fill="#ebf6f3" stroke="#90a4b8" stroke-width="1.6"/>
+<text x="130.0" y="240" font-family="Liberation Sans" font-size="20" font-weight="bold" fill="#182b43" text-anchor="middle">SIGINT</text>
+<text x="130.0" y="265" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">Blocked in all</text>
+<text x="130.0" y="286" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">worker threads</text>
+<rect x="296" y="211" width="208" height="105" rx="12" fill="#ebf6f3" stroke="#90a4b8" stroke-width="1.6"/>
+<text x="400.0" y="240" font-family="Liberation Sans" font-size="20" font-weight="bold" fill="#182b43" text-anchor="middle">signalfd</text>
+<text x="400.0" y="265" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">Becomes readable</text>
+<text x="400.0" y="286" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">in the worker loop</text>
+<rect x="566" y="211" width="208" height="105" rx="12" fill="#ebf6f3" stroke="#90a4b8" stroke-width="1.6"/>
+<text x="670.0" y="240" font-family="Liberation Sans" font-size="20" font-weight="bold" fill="#182b43" text-anchor="middle">Worker cleanup</text>
+<text x="670.0" y="265" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">Wake and join</text>
+<text x="670.0" y="286" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">background threads</text>
+<rect x="836" y="211" width="208" height="105" rx="12" fill="#ebf6f3" stroke="#90a4b8" stroke-width="1.6"/>
+<text x="940.0" y="240" font-family="Liberation Sans" font-size="20" font-weight="bold" fill="#182b43" text-anchor="middle">Parent cleanup</text>
+<text x="940.0" y="265" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">Reap with waitpid</text>
+<text x="940.0" y="286" font-family="Liberation Sans" font-size="16" font-weight="normal" fill="#536477" text-anchor="middle">and remove FIFOs</text>
+<polyline points="238.00,264.00 291.00,264.00" fill="none" stroke="#16796f" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="291.00,264.00 279.00,259.00 279.00,269.00" fill="#16796f"/>
+<polyline points="508.00,264.00 561.00,264.00" fill="none" stroke="#16796f" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="561.00,264.00 549.00,259.00 549.00,269.00" fill="#16796f"/>
+<polyline points="778.00,264.00 831.00,264.00" fill="none" stroke="#16796f" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon points="831.00,264.00 819.00,259.00 819.00,269.00" fill="#16796f"/>
+</svg>
