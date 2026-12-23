@@ -9,6 +9,7 @@
 #include <csignal>
 #include <fcntl.h>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <poll.h>
 #include <pthread.h>
@@ -18,12 +19,17 @@
 #include <sys/signalfd.h>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace b18::seat {
 namespace {
 
 using ipc::FileDescriptor;
 using ipc::IoResult;
+using ipc::AllocationStatus;
+using ipc::Message;
+using ipc::MessageType;
+using ipc::ValidationStatus;
 constexpr int fifoRetryMs = 25;
 constexpr std::size_t allocatorStackSize = 1024 * 1024;
 
@@ -36,14 +42,25 @@ void requestStats(int) noexcept
 
 struct CourseState {
     struct Registration {
-        ipc::AllocationStatus status;
-        std::uint64_t position;
+        AllocationStatus status;
+        std::vector<std::uint64_t> requests;
+        std::uint64_t sequence = 0;
+        std::uint64_t position = 0;
     };
 
     std::uint64_t occupied = 0;
-    std::uint64_t waiting = 0;
+    std::map<std::uint64_t, std::uint64_t> waitlist;
     std::unordered_map<std::uint64_t, Registration> registrations;
+    std::uint64_t nextSequence = 1;
+    std::uint64_t checkedThrough = 0;
+    std::optional<Message> promotion;
 };
+
+bool sameRegistration(const Message& first, const Message& second)
+{
+    return first.requestId == second.requestId && first.studentId == second.studentId
+        && first.courseId == second.courseId;
+}
 
 class Worker {
 public:
@@ -191,6 +208,7 @@ private:
     void reportStats()
     {
         std::array<Control, courses.size() + 4> snapshot{};
+        IoResult status = IoResult::FrameReady;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             std::uint8_t activity = ReceiverActive;
@@ -206,8 +224,7 @@ private:
             snapshot[0] = {ControlType::Stats, activity, jobs_.size(), completed_, stackSize_};
             snapshot[1] = {ControlType::OutputStats, 0, outgoing_.size()};
             for (std::size_t index = 0; index < courses.size(); ++index) {
-                snapshot[index + 2] = {ControlType::CourseStats, 0, courses[index].id,
-                                       seats_[index].occupied, seats_[index].waiting};
+                snapshot[index + 2] = courseStats(index);
             }
             // Both metrics frames come from the same locked snapshot.
             snapshot[snapshot.size() - 2] = {ControlType::AllocationQueue,
@@ -215,18 +232,32 @@ private:
                 static_cast<std::uint64_t>(
                     std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count())};
             snapshot.back() = {ControlType::AllocationTotals, 0, allocated_, waitlisted_, totalWaitingUs_};
-        }
-        // Do not block SIGINT processing when the GUI's pipe is full.
-        for (const auto& control : snapshot) {
-            const auto status = ipc::writeFrame(STDOUT_FILENO, encodeControl(control));
-            if (status == IoResult::WouldBlock) {
-                return;
-            }
-            if (status != IoResult::FrameReady) {
-                stop();
-                return;
+            // Keep snapshots ordered with seat changes and avoid blocking SIGINT.
+            for (const auto& control : snapshot) {
+                status = ipc::writeFrame(STDOUT_FILENO, encodeControl(control));
+                if (status != IoResult::FrameReady) {
+                    break;
+                }
             }
         }
+        if (status != IoResult::FrameReady && status != IoResult::WouldBlock) {
+            stop();
+        }
+    }
+
+    Control courseStats(std::size_t index) const
+    {
+        const auto& course = seats_[index];
+        return {ControlType::CourseStats, 0, courses[index].id, course.occupied, course.waitlist.size()};
+    }
+
+    void queueAction(const Message& message)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            actions_.push_back(message);
+        }
+        sem_post(&pending_);
     }
 
     void receive()
@@ -319,6 +350,11 @@ private:
                 stop();
                 return;
             }
+            const auto message = ipc::decode(reader.frame());
+            if (message && message->type == MessageType::RemovalRequest) {
+                queueAction(*message);
+                continue;
+            }
             const auto command = decodeControl(reader.frame());
             if (command && command->type == ControlType::SetPolicy
                 && command->detail <= static_cast<std::uint8_t>(Policy::RoundRobin)) {
@@ -356,7 +392,12 @@ private:
 
             clashSeen_ = true;
             const auto request = ipc::decode(reader.frame());
-            if (!request || request->type != ipc::MessageType::ValidationResult) {
+            if (request && (request->type == MessageType::PromotionValidation
+                            || request->type == MessageType::TimetableRelease)) {
+                queueAction(*request);
+                continue;
+            }
+            if (!request || request->type != MessageType::ValidationResult) {
                 notice(Notice::BadValidationFrame);
                 continue;
             }
@@ -418,44 +459,246 @@ private:
         return !serviceWake_.wait_for(lock, duration, [this] { return stopping_.load(); });
     }
 
+    struct Updates {
+        std::vector<ipc::Frame> portal;
+        std::vector<ipc::Frame> gui;
+
+        void outcome(const Message& result)
+        {
+            const auto frame = *ipc::encode(result);
+            portal.push_back(frame);
+            gui.push_back(frame);
+        }
+
+        void control(Control event) { gui.push_back(encodeControl(event)); }
+    };
+
+    struct Cancellation {
+        Message release;
+        std::vector<std::uint64_t> requests;
+    };
+
+    void publish(const Updates& updates)
+    {
+        if (!updates.portal.empty()) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                outgoing_.insert(outgoing_.end(), updates.portal.begin(), updates.portal.end());
+            }
+            wake(resultsReady_.get());
+        }
+        for (const auto& frame : updates.gui) {
+            if (!send(frame)) {
+                return;
+            }
+        }
+    }
+
+    void startPromotion(std::size_t index, Updates& updates)
+    {
+        auto& course = seats_[index];
+        if (course.promotion || course.occupied >= rules[index].capacity) {
+            return;
+        }
+        // A clashing student keeps their place. Scan from the last candidate
+        // until a seat is filled or the current waitlist is exhausted.
+        const auto candidate = course.waitlist.upper_bound(course.checkedThrough);
+        if (candidate != course.waitlist.end()) {
+            const auto student = candidate->second;
+            const auto& registration = course.registrations.at(student);
+            course.checkedThrough = candidate->first;
+            course.promotion = Message{MessageType::PromotionRequest, ValidationStatus::Pending,
+                                       AllocationStatus::Pending, registration.requests.front(),
+                                       student, courses[index].id};
+            updates.portal.push_back(*ipc::encode(*course.promotion));
+        }
+    }
+
+    void updatePositions(CourseState& course, Updates& updates)
+    {
+        std::uint64_t position = 0;
+        for (const auto& entry : course.waitlist) {
+            auto& registration = course.registrations.at(entry.second);
+            if (registration.position != ++position) {
+                registration.position = position;
+                for (const auto id : registration.requests) {
+                    updates.control({ControlType::WaitlistPosition, 0, id, position});
+                }
+            }
+        }
+    }
+
+    void recheckOtherWaitlists(std::size_t index, std::uint64_t student, Updates& updates)
+    {
+        for (std::size_t i = 0; i < courses.size(); ++i) {
+            auto& course = seats_[i];
+            const auto entry = course.registrations.find(student);
+            if (i != index && entry != course.registrations.end()
+                && entry->second.status == AllocationStatus::Waitlisted) {
+                if (entry->second.sequence <= course.checkedThrough) {
+                    course.checkedThrough = 0;
+                }
+                startPromotion(i, updates);
+            }
+        }
+    }
+
+    void updateRegistrations(Message result, const std::vector<std::uint64_t>& requests, Updates& updates)
+    {
+        result.type = MessageType::RegistrationUpdate;
+        result.validation = ValidationStatus::Clear;
+        for (const auto id : requests) {
+            result.requestId = id;
+            updates.outcome(result);
+        }
+    }
+
+    void remove(Message request, std::size_t index, Updates& updates)
+    {
+        auto& course = seats_[index];
+        auto found = course.registrations.find(request.studentId);
+        if (found == course.registrations.end() || found->second.status != request.allocation
+            || std::find(found->second.requests.begin(), found->second.requests.end(), request.requestId)
+                == found->second.requests.end()) {
+            request.allocation = AllocationStatus::RemovalRejected;
+            updateRegistrations(request, {request.requestId}, updates);
+            return;
+        }
+
+        auto registration = std::move(found->second);
+        course.registrations.erase(found);
+        if (registration.status == AllocationStatus::Waitlisted) {
+            course.waitlist.erase(registration.sequence);
+            request.allocation = AllocationStatus::LeftWaitlist;
+            updateRegistrations(request, registration.requests, updates);
+            updatePositions(course, updates);
+        } else {
+            --course.occupied;
+            const Message release{MessageType::TimetableRelease, ValidationStatus::Pending,
+                                  AllocationStatus::Pending, registration.requests.front(),
+                                  request.studentId, request.courseId};
+            cancellations_.emplace(release.requestId, Cancellation{release, std::move(registration.requests)});
+            updates.portal.push_back(*ipc::encode(release));
+
+            course.checkedThrough = 0;
+            startPromotion(index, updates);
+            recheckOtherWaitlists(index, request.studentId, updates);
+        }
+        updates.control(courseStats(index));
+    }
+
+    void finishPromotion(Message result, std::size_t index, Updates& updates)
+    {
+        auto& course = seats_[index];
+        if (!course.promotion || !sameRegistration(*course.promotion, result)) {
+            return;
+        }
+        course.promotion.reset();
+        if (result.validation == ValidationStatus::Clear) {
+            const auto found = course.registrations.find(result.studentId);
+            const bool stillWaiting = found != course.registrations.end()
+                && found->second.status == AllocationStatus::Waitlisted
+                && found->second.requests.front() == result.requestId;
+            // A timetable release may have reopened an earlier candidate
+            // while this validation was in flight.
+            const bool recheckEarlier = stillWaiting && course.checkedThrough == 0
+                && course.waitlist.begin()->first < found->second.sequence;
+            const bool promote = stillWaiting && !recheckEarlier;
+            result.type = MessageType::PromotionSettlement;
+            result.allocation = promote ? AllocationStatus::Allocated : AllocationStatus::Waitlisted;
+            updates.portal.push_back(*ipc::encode(result));
+            if (promote) {
+                auto& registration = found->second;
+                registration.status = AllocationStatus::Allocated;
+                registration.position = 0;
+                course.waitlist.erase(registration.sequence);
+                ++course.occupied;
+                course.checkedThrough = 0;
+                updateRegistrations(result, registration.requests, updates);
+                updatePositions(course, updates);
+                updates.control(courseStats(index));
+            } else {
+                recheckOtherWaitlists(index, result.studentId, updates);
+            }
+        }
+        startPromotion(index, updates);
+    }
+
+    void processAction(Message action)
+    {
+        Updates updates;
+        const auto index = courseIndex(action.courseId);
+        if (index == courses.size()) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                busy_ = false;
+            }
+            notice(Notice::UnknownCourse, action.requestId);
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (action.type == MessageType::RemovalRequest) {
+                remove(action, index, updates);
+            } else if (action.type == MessageType::PromotionValidation) {
+                finishPromotion(action, index, updates);
+            } else {
+                const auto found = cancellations_.find(action.requestId);
+                if (found != cancellations_.end() && sameRegistration(found->second.release, action)) {
+                    action.allocation = AllocationStatus::Cancelled;
+                    updateRegistrations(action, found->second.requests, updates);
+                    cancellations_.erase(found);
+                }
+            }
+            busy_ = false;
+        }
+        publish(updates);
+    }
+
     void finish(const Job& job)
     {
         auto result = job.request;
-        result.type = ipc::MessageType::AllocationResult;
-        result.allocation = ipc::AllocationStatus::Skipped;
-        bool duplicate = false;
-        std::uint64_t position = 0;
-        ipc::Frame frame;
+        result.type = MessageType::AllocationResult;
+        result.allocation = AllocationStatus::Skipped;
+        Updates updates;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (result.validation == ipc::ValidationStatus::Clear) {
+            if (result.validation == ValidationStatus::Clear) {
                 auto& course = seats_[job.course];
-                const bool available = course.occupied < rules[job.course].capacity;
-                const auto status = available ? ipc::AllocationStatus::Allocated : ipc::AllocationStatus::Waitlisted;
-                const auto [registration, inserted] = course.registrations.try_emplace(
-                    result.studentId, CourseState::Registration{status, available ? 0 : course.waiting + 1});
-                result.allocation = registration->second.status;
-                position = registration->second.position;
-                duplicate = !inserted;
-                if (inserted) {
-                    ++(available ? course.occupied : course.waiting);
-                    ++(available ? allocated_ : waitlisted_);
+                const bool available = !course.promotion && course.occupied < rules[job.course].capacity;
+                const auto status = available ? AllocationStatus::Allocated : AllocationStatus::Waitlisted;
+                const auto [entry, inserted] = course.registrations.try_emplace(
+                    result.studentId, CourseState::Registration{status, {}});
+                auto& registration = entry->second;
+                registration.requests.push_back(result.requestId);
+                if (!inserted) {
+                    updates.control({ControlType::Notice, static_cast<std::uint8_t>(Notice::DuplicateRegistration),
+                                     result.requestId});
+                } else if (available) {
+                    ++course.occupied;
+                    ++allocated_;
+                } else {
+                    ++waitlisted_;
+                    registration.sequence = course.nextSequence++;
+                    course.waitlist.emplace(registration.sequence, result.studentId);
+                    registration.position = course.waitlist.size();
+                }
+                result.allocation = registration.status;
+                if (registration.position) {
+                    updates.control({ControlType::WaitlistPosition, 0, result.requestId, registration.position});
                 }
             }
-            frame = *ipc::encode(result);
-            outgoing_.push_back(frame);
+            updates.outcome(result);
+            updates.control(courseStats(job.course));
+            startPromotion(job.course, updates);
+            if (result.allocation == AllocationStatus::Waitlisted) {
+                recheckOtherWaitlists(job.course, result.studentId, updates);
+            }
             ++completed_;
             totalWaitingUs_ += std::chrono::duration_cast<std::chrono::microseconds>(job.waiting).count();
             busy_ = false;
         }
-        wake(resultsReady_.get());
-        if (duplicate) {
-            notice(Notice::DuplicateRegistration, result.requestId);
-        }
-        if (position) {
-            send({ControlType::WaitlistPosition, 0, result.requestId, position});
-        }
-        send(frame);
+        publish(updates);
     }
 
     void allocate()
@@ -470,6 +713,7 @@ private:
                 return;
             }
             std::optional<Job> job;
+            std::optional<Message> action;
             Policy policy;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -477,7 +721,10 @@ private:
                     return;
                 }
                 policy = policy_;
-                if (comparePending_) {
+                if (!actions_.empty()) {
+                    action = actions_.front();
+                    actions_.pop_front();
+                } else if (comparePending_) {
                     comparePending_ = false;
                     comparing_ = true;
                 } else {
@@ -486,6 +733,10 @@ private:
                 busy_ = true;
             }
 
+            if (action) {
+                processAction(*action);
+                continue;
+            }
             if (!job) {
                 compare();
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -566,7 +817,9 @@ private:
     sem_t pending_{};
     std::array<CourseState, courses.size()> seats_{};
     std::deque<Job> jobs_;
+    std::deque<Message> actions_;
     std::deque<ipc::Frame> outgoing_;
+    std::unordered_map<std::uint64_t, Cancellation> cancellations_;
     std::unordered_set<std::uint64_t> seenRequests_;
     Policy policy_ = Policy::Priority;
     bool comparePending_ = false;

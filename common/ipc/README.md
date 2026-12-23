@@ -6,19 +6,25 @@ Each registration message is exactly 32 bytes. Offsets are in bytes, starting fr
 |---:|---:|---|---|
 | 0 | 4 | Magic | ASCII `B18P` |
 | 4 | 1 | Version | 1 |
-| 5 | 1 | Message type | 1 RegistrationRequest, 2 ValidationResult, 3 AllocationResult |
+| 5 | 1 | Message type | See the table below |
 | 6 | 1 | Validation | 0 Pending, 1 Clear, 2 Clash |
-| 7 | 1 | Allocation | 0 Pending, 1 Allocated, 2 Waitlisted, 3 Skipped |
+| 7 | 1 | Allocation | 0 Pending, 1 Allocated, 2 Waitlisted, 3 Skipped, 4 Cancelled, 5 LeftWaitlist, 6 RemovalRejected |
 | 8 | 8 | Request ID | Assigned by the GUI |
 | 16 | 8 | Student ID | Student record identifier |
 | 24 | 8 | Course ID | Course record identifier |
 
 | Message | Validation | Allocation |
 |---|---|---|
-| RegistrationRequest | Pending | Pending |
-| ValidationResult | Clear or Clash | Pending |
-| AllocationResult | Clear | Allocated or Waitlisted |
-| AllocationResult | Clash | Skipped |
+| 1 RegistrationRequest | Pending | Pending |
+| 2 ValidationResult | Clear or Clash | Pending |
+| 3 AllocationResult | Clear | Allocated or Waitlisted |
+| 3 AllocationResult | Clash | Skipped |
+| 4 RemovalRequest | Pending | Expected status of Allocated or Waitlisted |
+| 5 RegistrationUpdate | Clear | Allocated (promoted), Cancelled, LeftWaitlist, or RemovalRejected |
+| 6 TimetableRelease | Pending | Pending |
+| 7 PromotionRequest | Pending | Pending |
+| 8 PromotionValidation | Clear or Clash | Pending |
+| 9 PromotionSettlement | Clear | Allocated or Waitlisted |
 
 The codec rejects unknown headers, message types, and status combinations, as well as zero IDs. Transport readers must collect a full frame even when `read()` returns fewer bytes. EOF within a frame or a rejected frame is a protocol error. Each FIFO frame fits within `PIPE_BUF` and should be sent in one write so bytes from concurrent writers cannot interleave within a frame. If interrupted before transfer or a nonblocking pipe lacks room, retry the complete frame after handling `EINTR` or waiting for writability. Handle a closed peer through `EPIPE` with `SIGPIPE` suppressed.
 
@@ -26,18 +32,20 @@ The codec rejects unknown headers, message types, and status combinations, as we
 
 | Transport | Direction | Registration traffic |
 |---|---|---|
-| Unnamed pipes | GUI ↔ Student Portal | RegistrationRequest, AllocationResult, and portal control frames |
-| Unnamed pipes | GUI ↔ Seat Allocator | AllocationResult and seat control frames |
-| Unnamed pipes | GUI ↔ Timetable Clash Checker | ValidationResult, AllocationResult and clash control frames |
+| Unnamed pipes | GUI ↔ Student Portal | RegistrationRequest, seat-to-portal messages, and portal control frames |
+| Unnamed pipes | GUI ↔ Seat Allocator | RemovalRequest, AllocationResult, RegistrationUpdate, and seat control frames |
+| Unnamed pipes | GUI ↔ Timetable Clash Checker | ValidationResult, AllocationResult, TimetableRelease, PromotionRequest, PromotionValidation, PromotionSettlement, and clash control frames |
 | `portal_to_clash` | Student Portal → Timetable Clash Checker | RegistrationRequest |
-| `clash_to_seat` | Timetable Clash Checker → Seat Allocator | ValidationResult |
-| `seat_to_portal` | Seat Allocator → Student Portal | AllocationResult |
+| `clash_to_seat` | Timetable Clash Checker → Seat Allocator | ValidationResult, TimetableRelease acknowledgment, PromotionValidation |
+| `seat_to_portal` | Seat Allocator → Student Portal | AllocationResult, RegistrationUpdate, TimetableRelease, PromotionRequest, PromotionSettlement |
 
 The GUI creates all three FIFOs in a private per-run directory printed in the Student Portal event log. It starts `b18_portal_worker`, `b18_clash_worker` and `b18_seat_worker` with `fork()` and `execv()`. Each worker has a separate pair of unnamed pipes for stdin and stdout. Unused pipe descriptors are close-on-exec or closed after fork. After the Student Portal receives a seat outcome over its FIFO and matches all three IDs, the GUI relays that outcome to the clash worker to settle the provisional reservation.
 
 The Student Portal retries unsent requests when a clash reader is unavailable. Once a request is written, the portal waits for a matching result and does not retransmit it. Seat input can reconnect after EOF. The portal discards a partial frame at disconnect and ignores full frames with invalid contents, wrong message types, mismatched IDs, or duplicate results. Each FIFO has one expected producer writing an entire frame atomically.
 
 The Seat Allocator discards incomplete validation frames when the timetable peer disconnects and reopens the FIFO. Results that could not be written to the Student Portal FIFO stay queued for another attempt when a reader reconnects. A result already written to the FIFO is not retransmitted.
+
+The GUI sends removal requests to the seat worker. It relays timetable releases, promotion requests and promotion settlements from the portal worker to the clash worker in FIFO order with initial allocation results. The clash worker acknowledges a timetable release after clearing the allocated reservation. The seat worker confirms cancellation after that acknowledgment. A promotion check reserves the candidate's timetable provisionally. PromotionSettlement commits the reservation for a promoted candidate and releases it when the allocator continues checking the waitlist. The seat worker holds the vacancy during revalidation and checks a course's waitlist in order. A conflicting candidate retains their position.
 
 Linux `signalfd` receives `SIGINT` for graceful shutdown. The Student Portal registers a `sigaction()` handler for `SIGUSR1`, the Seat Allocator for `SIGUSR2`, and the Timetable Clash Checker for `SIGALRM`. Each handler sets a flag. The main worker thread unmasks its refresh signal while waiting in `ppoll()` and performs the refresh in normal execution. Each worker wakes and joins its two POSIX threads on shutdown or GUI pipe loss. The Seat Allocator gives both threads a 1 MiB stack, uses a semaphore to wake the allocator for work, and protects queues and course state with a mutex. The GUI closes the pipes, signals the workers, and reaps them with `waitpid()` before removing the FIFO directory. A bounded shutdown grace period precedes escalation to `SIGKILL`.
 

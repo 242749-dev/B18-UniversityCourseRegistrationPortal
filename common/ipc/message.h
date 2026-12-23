@@ -10,7 +10,13 @@ namespace b18::ipc {
 enum class MessageType : std::uint8_t {
     RegistrationRequest = 1,
     ValidationResult = 2,
-    AllocationResult = 3
+    AllocationResult = 3,
+    RemovalRequest,
+    RegistrationUpdate,
+    TimetableRelease,
+    PromotionRequest,
+    PromotionValidation,
+    PromotionSettlement
 };
 
 enum class ValidationStatus : std::uint8_t {
@@ -23,7 +29,10 @@ enum class AllocationStatus : std::uint8_t {
     Pending = 0,
     Allocated = 1,
     Waitlisted = 2,
-    Skipped = 3
+    Skipped = 3,
+    Cancelled,
+    LeftWaitlist,
+    RemovalRejected
 };
 
 struct Message {

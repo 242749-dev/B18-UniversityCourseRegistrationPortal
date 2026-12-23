@@ -11,7 +11,6 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QSpinBox>
-#include <QTabWidget>
 #include <QTableWidget>
 #include <QThread>
 #include <QTimer>
@@ -258,8 +257,9 @@ void wave(TestWindow& window, int size)
             const auto received = window.outcomes.size();
             bool timerRan = false;
             QTimer::singleShot(75, &window, [&] { timerRan = true; });
-            require(until([&] { return timerRan; }) && window.outcomes.size() == received
-                        && processState(neighbor.pid) != 'T', "Qt or unrelated process stopped with the workers");
+            require(until([&] { return timerRan; }), "Qt stopped with the workers");
+            require(processState(neighbor.pid) != 'T', "An unrelated process stopped with the workers");
+            require(window.outcomes.size() == received, "Portal delivered an outcome while the workers were paused");
             window.resumeWorkers();
         }
     }
@@ -394,7 +394,10 @@ void measureIntegration(TestWindow& window, int size, bool paused, bool runProbe
     require(size == 100 || size == 500 || size == 1000, "invalid integration workload size");
     const auto target = static_cast<unsigned>(size);
     auto* surge = window.findChild<b18::app::RegistrationSurge*>();
-    window.findChild<QTabWidget*>()->setCurrentWidget(surge);
+    auto* navigation = window.findChild<QPushButton*>("moduleNav3");
+    require(navigation, "Registration Surge navigation missing");
+    navigation->click();
+    require(surge->isVisible(), "Registration Surge did not open");
     b18::app::AllocationSample allocation{};
     ValidationSample validation{};
     std::optional<Clock::time_point> allocationEnd, validationEnd, firstAllocation, firstRegistration;

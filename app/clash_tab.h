@@ -49,6 +49,8 @@ private:
     bool paused_ = false;
     bool stopped_ = false;
     QLabel *stats_, *activity_, *status_;
+    std::array<QLabel*, 5> metricCards_{};
+    qulonglong conflicts_ = 0;
     QTableWidget* results_;
     QString conflict_;
 };

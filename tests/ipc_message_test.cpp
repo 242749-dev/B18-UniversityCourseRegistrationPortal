@@ -43,7 +43,18 @@ int main()
         {Type::ValidationResult, Validation::Clash, Allocation::Pending, 1, 2, 3},
         {Type::AllocationResult, Validation::Clear, Allocation::Allocated, 1, 2, 3},
         {Type::AllocationResult, Validation::Clear, Allocation::Waitlisted, 1, 2, 3},
-        {Type::AllocationResult, Validation::Clash, Allocation::Skipped, 1, 2, 3}
+        {Type::AllocationResult, Validation::Clash, Allocation::Skipped, 1, 2, 3},
+        {Type::RemovalRequest, Validation::Pending, Allocation::Allocated, 1, 2, 3},
+        {Type::RemovalRequest, Validation::Pending, Allocation::Waitlisted, 1, 2, 3},
+        {Type::RegistrationUpdate, Validation::Clear, Allocation::Allocated, 1, 2, 3},
+        {Type::RegistrationUpdate, Validation::Clear, Allocation::Cancelled, 1, 2, 3},
+        {Type::RegistrationUpdate, Validation::Clear, Allocation::LeftWaitlist, 1, 2, 3},
+        {Type::RegistrationUpdate, Validation::Clear, Allocation::RemovalRejected, 1, 2, 3},
+        {Type::TimetableRelease, Validation::Pending, Allocation::Pending, 1, 2, 3},
+        {Type::PromotionRequest, Validation::Pending, Allocation::Pending, 1, 2, 3},
+        {Type::PromotionValidation, Validation::Clash, Allocation::Pending, 1, 2, 3},
+        {Type::PromotionSettlement, Validation::Clear, Allocation::Allocated, 1, 2, 3},
+        {Type::PromotionSettlement, Validation::Clear, Allocation::Waitlisted, 1, 2, 3}
     };
     for (const auto& message : accepted) {
         const auto encoded = encode(message);
@@ -74,5 +85,13 @@ int main()
     }
 
     invalid = {Type::AllocationResult, Validation::Clash, Allocation::Allocated, 1, 2, 3};
-    return check(!encode(invalid), "Clashing request was accepted as allocated") ? 0 : 1;
+    if (!check(!encode(invalid), "Clashing request was accepted as allocated")) {
+        return 1;
+    }
+    invalid = {Type::RemovalRequest, Validation::Pending, Allocation::Cancelled, 1, 2, 3};
+    if (!check(!encode(invalid), "A removal request accepted a terminal outcome")) {
+        return 1;
+    }
+    invalid = {Type::PromotionSettlement, Validation::Clash, Allocation::Allocated, 1, 2, 3};
+    return check(!encode(invalid), "Clashing promotion was accepted as allocated") ? 0 : 1;
 }

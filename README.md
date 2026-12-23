@@ -27,7 +27,7 @@ CTest covers the Phase 1 IPC format and Qt smoke test, deterministic scheduling 
 
 ## Seat Allocator
 
-The Seat Allocator tab displays the worker PID, thread activity, per-course capacity, request outcomes, and waiting lists. The worker receives validated registrations through `clash_to_seat` and sends the outcomes back to the Student Portal through `seat_to_portal`. Each course has its own one-based waitlist positions. A repeat request retains the original position.
+The Seat Allocator displays the worker PID, thread activity, per-course capacity, request outcomes, and waiting lists. The worker receives validated registrations through `clash_to_seat` and sends the outcomes back to the Student Portal through `seat_to_portal`. Each course has its own one-based waitlist positions. A repeat request retains the original position.
 
 Priority scheduling selects the highest-priority ready course and keeps arrival order among equal priorities. Round Robin rotates ready requests after a 4 ms time slice. Course 101 has 10 seats. Once a course is full, new eligible students join its waiting list. A repeated request ID is ignored, and another request ID for the same student and course reuses that student's current allocation status without consuming another place. A timetable clash is returned as skipped.
 
@@ -41,6 +41,8 @@ Submit course 101 and then 102 for the same student to see a clash. The sample t
 
 The validator reserves each clear course in FIFO arrival order under a mutex. An overlapping request is rejected while a reservation is pending or a seat is allocated. A reservation is released after all pending requests for that student and course return waitlisted. The Student Portal relays each matched outcome through Qt to settle the reservation. The application keeps schedules and allocations in memory for one session. If a worker exits, the Student Portal disables submissions and marks outstanding requests interrupted. Restart the application to begin a new session.
 
+Select a registration in the Student Portal to use **Cancel Registration** or **Leave Waitlist**. Cancelling frees the seat and releases the timetable reservation. The allocator rechecks the waitlist in order and promotes the first student with a clear timetable. Students with clashes keep their place. The Student Portal shows updated outcomes and positions, and the Seat Allocator shows current capacity and waiting lists.
+
 The live FIFO or LRU cache holds three student schedules. Switching policies resets the cache and its counters while retaining registrations. A miss loads one page from the backing timetable and counts as one simulated page fault. The graph runs both algorithms on the same fixed 24 student lookups from a cold cache at each capacity from one to six pages. Hover over the chart for the counts. The offscreen end-to-end test saves the graph to `build/clash-performance.png` and verifies the three workers together, including seat counts and clash worker failure.
 
 ## Phase 5 integration checks
@@ -49,17 +51,19 @@ Run the full suite sequentially with `(cd build && ctest --output-on-failure)` o
 
 ## Registration Surge
 
-Open **Registration Surge**, choose 1–1,000 requests, and select **Start surge**. The panel creates distinct synthetic student IDs and cycles through the four courses. Requests enter the usual Student Portal queue and appear in its history. **Stop generating requests** stops future submissions. Requests already in flight stay in the pipeline.
+Open **Registration Surge**, choose 1–1,000 requests, and select **Start surge**. The panel creates distinct synthetic student IDs and cycles through the four courses. Requests enter the usual Student Portal queue and appear in its history. **Stop generation** stops future submissions. Requests already in flight stay in the pipeline.
 
-The panel shows each worker PID, the shared process group ID, and the number of submitted, resolved, and interrupted requests. **Pause workers** and **Resume workers** control all three verified members of the group. Closing the window or pressing Ctrl+C stops generation, resumes the workers, and drains submitted requests before cleanup. A worker exit interrupts outstanding work and disables further submissions for the session.
+The panel shows each worker PID, the shared process group ID, and the number of submitted, resolved, and interrupted requests. **Pause** and **Resume** control all three verified members of the group. Closing the window or pressing Ctrl+C stops generation, resumes the workers, and drains submitted requests before cleanup. A worker exit interrupts outstanding work and disables further submissions for the session.
 
-The live metric signals for later phases are `SeatTab::allocationProgress(processed, pending)` and `ClashTab::validationProgress(checked, pendingValidation, pendingDelivery)`. The processed and checked counters are cumulative within the worker session. The pending values are queue sizes sampled by each worker.
+The dashboard samples resolved requests per second and the number of in-flight requests. To fill **With vs without pause**, complete a run, then repeat the same request count and use **Pause** and **Resume** during one of the runs. The comparison uses elapsed wall time, including any pause, and shows completed requests per second for each run.
+
+The live metric signals are `SeatTab::allocationProgress(processed, pending)` and `ClashTab::validationProgress(checked, pendingValidation, pendingDelivery)`. The processed and checked counters are cumulative within the worker session. The pending values are queue sizes sampled by each worker.
 
 Run the Phase 7A regressions with `(cd build && ctest --output-on-failure -R 'registration_surge|worker_group_ctrl_c')`.
 
-The **Seat Allocator** and **Registration Surge** tabs share live session counters and 30-second throughput and queue graphs. The Surge tab also reports elapsed and active time for the current wave. See the [Phase 7B measurements](ALLOCATION_METRICS.md) for metric definitions, the six paired runs, and reproduction commands.
+Select **Live metrics** in **Seat Allocator** or **Registration Surge** to see shared live session counters and 30-second throughput and queue graphs. Registration Surge also reports elapsed and active time for the current wave. See the [Phase 7B measurements](ALLOCATION_METRICS.md) for metric definitions, the six paired runs, and reproduction commands.
 
-The **Timetable Clash Checker** and **Registration Surge** tabs share live validation metrics and 30-second backlog and throughput graphs. See the [Phase 7C measurements](VALIDATION_METRICS.md) for the paired workloads and recovery timings.
+Select **Live metrics** in **Timetable Checker** or **Registration Surge** to see validation metrics and 30-second backlog and throughput graphs. See the [Phase 7C measurements](VALIDATION_METRICS.md) for the paired workloads and recovery timings.
 
 The [Phase 7D integration and performance report](SURGE_INTEGRATION.md) documents the shared design and compares registration throughput with and without worker pauses across three trials.
 
@@ -71,7 +75,7 @@ The [Phase 9 final report](docs/final-report/README.md) includes the submission 
 
 | Path | Responsibility |
 |---|---|
-| `app/` | Qt module tabs, registration surge controls, worker supervision, and performance charts |
+| `app/` | Qt sidebar and module screens, shared dashboard theme, worker supervision, and performance charts |
 | `common/ipc/` | Qt-independent IPC types, serialization, and [protocol](common/ipc/README.md) |
 | `modules/student_portal/` | Student registration queue, scheduler, worker process, and Qt control frames |
 | `modules/seat_allocator/` | Seat allocation and waiting list worker with Priority and Round Robin |
