@@ -116,7 +116,7 @@ RegistrationWindow::RegistrationWindow()
     portal_ = new portal::PortalTab(pages, &workers_);
     seat_ = new seat::SeatTab(portal_->fifoDirectory(), pages, &workers_);
     clash_ = new clash::ClashTab(portal_->fifoDirectory(), pages, &workers_);
-    surge_ = new RegistrationSurge(*portal_, workers_, pages);
+    surge_ = new RegistrationSurge(*portal_, *seat_, *clash_, workers_, pages);
     const std::array<QWidget*, 4> modules{portal_, seat_, clash_, surge_};
     for (int index = 0; index < static_cast<int>(modules.size()); ++index) {
         auto* scroll = new QScrollArea(pages);
@@ -160,6 +160,12 @@ RegistrationWindow::RegistrationWindow()
     portal_->setRemovalHandler([this](const ipc::Frame& frame) { return seat_->removeRegistration(frame); });
     connect(portal_, &portal::PortalTab::timetableFeedback, clash_, &clash::ClashTab::settle);
     connect(seat_, &seat::SeatTab::waitlistPositionChanged, portal_, &portal::PortalTab::updateWaitlistPosition);
+    connect(portal_, &portal::PortalTab::registrationSubmitted, clash_, &clash::ClashTab::validationSubmitted);
+    connect(portal_, &portal::PortalTab::registrationFinished, clash_, [this](qulonglong id, bool interrupted) {
+        if (interrupted) {
+            clash_->validationInterrupted(id);
+        }
+    });
     connect(seat_, &seat::SeatTab::workerStopped, portal_, &portal::PortalTab::registrationUnavailable);
     connect(clash_, &clash::ClashTab::workerStopped, portal_, &portal::PortalTab::registrationUnavailable);
     connect(portal_, &portal::PortalTab::registrationFinished, this, [this] { finishClosing(); });

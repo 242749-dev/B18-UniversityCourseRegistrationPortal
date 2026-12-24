@@ -1,8 +1,10 @@
 #include "control.h"
 #include "timetable.h"
 #include "ipc/pipe_channel.h"
+#include "worker_signals.h"
 
 #include <atomic>
+#include <chrono>
 #include <csignal>
 #include <deque>
 #include <fcntl.h>
@@ -15,6 +17,16 @@
 #include <unordered_set>
 
 namespace b18::clash {
+namespace {
+
+volatile std::sig_atomic_t refreshRequested = 0;
+
+void requestCacheStats(int) noexcept
+{
+    refreshRequested = 1;
+}
+
+} // namespace
 
 using ipc::FileDescriptor;
 using ipc::IoResult;
@@ -26,15 +38,13 @@ public:
 
     int run()
     {
-        sigset_t mask;
-        sigemptyset(&mask);
-        sigaddset(&mask, SIGINT);
-        sigaddset(&mask, SIGALRM);
-        if (pthread_sigmask(SIG_BLOCK, &mask, nullptr) || signal(SIGPIPE, SIG_IGN) == SIG_ERR
+        sigset_t interruptMask, waitMask;
+        if (!configureWorkerSignals(SIGALRM, requestCacheStats, interruptMask, waitMask)
+            || signal(SIGPIPE, SIG_IGN) == SIG_ERR
             || !nonblocking(STDIN_FILENO) || !nonblocking(STDOUT_FILENO)) {
             return 1;
         }
-        FileDescriptor signals(signalfd(-1, &mask, SFD_CLOEXEC));
+        FileDescriptor signals(signalfd(-1, &interruptMask, SFD_NONBLOCK | SFD_CLOEXEC));
         if (!signals || sem_init(&pending_, 0, 0)) {
             return 1;
         }
@@ -56,14 +66,20 @@ public:
         if (running) {
             alarm(1);
             pollfd event{signals.get(), POLLIN, 0};
+            constexpr timespec timeout{0, 50'000'000};
             while (!stop_) {
-                const int count = poll(&event, 1, 50);
+                const int count = ppoll(&event, 1, &timeout, &waitMask);
                 if (count < 0 && errno != EINTR) break;
-                if (count <= 0) continue;
-                signalfd_siginfo info{};
-                if (read(signals.get(), &info, sizeof(info)) != sizeof(info) || info.ssi_signo == SIGINT) break;
-                report_ = true;
-                alarm(1);
+                if (count > 0) {
+                    signalfd_siginfo interrupt{};
+                    if (read(signals.get(), &interrupt, sizeof(interrupt)) != sizeof(interrupt)
+                        || interrupt.ssi_signo == SIGINT) break;
+                }
+                if (refreshRequested) {
+                    refreshRequested = 0;
+                    report_ = true;
+                    alarm(1);
+                }
             }
             alarm(0);
         }
@@ -76,6 +92,18 @@ public:
     }
 
 private:
+    using Clock = std::chrono::steady_clock;
+
+    struct Job {
+        ipc::Message request;
+        Clock::time_point queuedAt;
+    };
+
+    static std::uint64_t timestamp(Clock::time_point time)
+    {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count();
+    }
+
     static bool nonblocking(int fd)
     {
         const int flags = fcntl(fd, F_GETFL);
@@ -98,21 +126,22 @@ private:
             }
             if (stop_) break;
             std::lock_guard<std::mutex> lock(mutex_);
-            auto request = jobs_.front();
+            auto [request, queuedAt] = jobs_.front();
             jobs_.pop_front();
+            totalWaitNs_ += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - queuedAt).count();
             const auto conflict = timetable_.reserve(request);
             request.type = request.type == ipc::MessageType::PromotionRequest
                 ? ipc::MessageType::PromotionValidation : ipc::MessageType::ValidationResult;
             request.validation = conflict ? ipc::ValidationStatus::Clash : ipc::ValidationStatus::Clear;
             if (conflict) {
+                ++clashes_;
                 gui_.push_back(encodeControl({Type::Conflict, 0, request.requestId, conflict}));
             }
             const auto frame = *ipc::encode(request);
             gui_.push_back(frame);
             results_.push_back(frame);
-            if (request.type == ipc::MessageType::ValidationResult) {
-                ++validated_;
-            }
+            ++validated_;
+            lastChecked_ = Clock::now();
             report_ = true;
         }
     }
@@ -142,14 +171,16 @@ private:
                     return;
                 }
                 if (msg->type == ipc::MessageType::PromotionRequest) {
-                    jobs_.push_back(*msg);
+                    jobs_.push_back({*msg, Clock::now()});
+                    peakQueue_ = std::max(peakQueue_, jobs_.size());
                     sem_post(&pending_);
                     return;
                 }
             }
         } else if (msg && msg->type == ipc::MessageType::RegistrationRequest
                    && indexOf(msg->courseId) < courses.size() && seen_.insert(msg->requestId).second) {
-            jobs_.push_back(*msg);
+            jobs_.push_back({*msg, Clock::now()});
+            peakQueue_ = std::max(peakQueue_, jobs_.size());
             sem_post(&pending_);
             return;
         }
@@ -188,6 +219,7 @@ private:
         // Stop consuming the portal FIFO when either destination falls behind.
         // Keep polling the control pipe so shutdown and seat feedback still work.
         bool pausePortal = false;
+        Clock::time_point nextSnapshot;
         while (!stop_) {
             if (!portal) portal.reset(open(input_.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
             if (!seat) seat.reset(open(output_.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC));
@@ -204,14 +236,27 @@ private:
                 requests.reset();
             }
             if (seat && (channels[3].revents || !flush(seat.get(), results_))) seat.reset();
-            if (gui_.size() < 1024 && report_.exchange(false)) {
-                const auto stats = timetable_.metrics();
-                gui_.push_back(encodeControl({Type::Stats, policy_, stats.hits, stats.misses, stats.faults()}));
-                std::uint8_t flags = Receiving;
-                if (!jobs_.empty()) flags |= Validating;
-                if (seat) flags |= Connected;
-                gui_.push_back(encodeControl({Type::Activity, flags, validated_, results_.size(), stack_}));
-                gui_.push_back(encodeControl({Type::Backlog, 0, validated_, jobs_.size(), results_.size()}));
+            if (gui_.size() < 1024) {
+                const auto now = Clock::now();
+                const bool snapshotDue = now >= nextSnapshot;
+                const bool report = report_.exchange(false);
+                if (report) {
+                    const auto stats = timetable_.metrics();
+                    gui_.push_back(encodeControl({Type::Stats, policy_, stats.hits, stats.misses, stats.faults()}));
+                    std::uint8_t flags = Receiving;
+                    if (!jobs_.empty()) flags |= Validating;
+                    if (seat) flags |= Connected;
+                    gui_.push_back(encodeControl({Type::Activity, flags, validated_, results_.size(), stack_}));
+                }
+                if (report || snapshotDue) {
+                    gui_.push_back(encodeControl({Type::Backlog, 0, validated_, jobs_.size(), results_.size()}));
+                }
+                if (snapshotDue) {
+                    gui_.push_back(encodeControl({Type::ValidationTotals, 0, validated_ - clashes_, clashes_, totalWaitNs_}));
+                    gui_.push_back(encodeControl({Type::ValidationSnapshot, 0, timestamp(now),
+                                                  timestamp(lastChecked_), peakQueue_}));
+                    nextSnapshot = now + std::chrono::milliseconds(100);
+                }
             }
             if (!flush(STDOUT_FILENO, gui_)) break;
             pausePortal = results_.size() + jobs_.size() >= 1024 || gui_.size() >= 1024;
@@ -224,11 +269,14 @@ private:
     std::mutex mutex_;
     sem_t pending_{};
     Timetable timetable_;
-    std::deque<ipc::Message> jobs_;
+    std::deque<Job> jobs_;
     std::deque<ipc::Frame> results_, gui_;
     std::unordered_set<Id> seen_;
     std::uint8_t policy_ = 0;
-    Id validated_ = 0;
+    Id validated_ = 0, clashes_ = 0;
+    std::uint64_t totalWaitNs_ = 0;
+    Clock::time_point lastChecked_{};
+    std::size_t peakQueue_ = 0;
     std::size_t stack_ = 0;
 };
 

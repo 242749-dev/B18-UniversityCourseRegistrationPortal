@@ -30,7 +30,7 @@ target_link_libraries(b18_clash_worker PRIVATE b18_ipc Threads::Threads)
 
 add_library(b18_portal_ui
     app/clash_tab.cpp app/dashboard_style.cpp app/dashboard_assets.qrc app/portal_process.cpp app/portal_tab.cpp app/seat_tab.cpp
-    app/registration_surge.cpp app/registration_window.cpp app/worker_group.cpp)
+    app/allocation_metrics.cpp app/validation_metrics.cpp app/registration_surge.cpp app/registration_window.cpp app/worker_group.cpp)
 set_target_properties(b18_portal_ui PROPERTIES AUTOMOC ON AUTORCC ON)
 target_link_libraries(b18_portal_ui PUBLIC Qt5::Widgets b18_ipc PRIVATE b18_portal_scheduling Threads::Threads)
 
@@ -126,6 +126,13 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_shutdown_test.py" ${B18_WORKERS})
     set_tests_properties(worker_shutdown PROPERTIES TIMEOUT 20)
 
+    foreach(worker IN ITEMS portal seat clash)
+        add_test(NAME ${worker}_signal_refresh COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_signal_test.py"
+            "${worker}" "$<TARGET_FILE:b18_${worker}_worker>")
+        set_tests_properties(${worker}_signal_refresh PROPERTIES TIMEOUT 15)
+    endforeach()
+
     add_executable(b18_registration_surge_test tests/registration_surge_test.cpp)
     target_include_directories(b18_registration_surge_test PRIVATE app modules)
     target_link_libraries(b18_registration_surge_test PRIVATE b18_portal_ui)
@@ -135,6 +142,29 @@ if(BUILD_TESTING)
         set_tests_properties(registration_surge_${scenario} PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 110)
     endforeach()
+
+    foreach(size IN ITEMS 100 500 1000)
+        foreach(mode IN ITEMS baseline paused)
+            add_test(NAME allocation_metrics_${size}_${mode}
+                COMMAND b18_registration_surge_test ${size} ${mode})
+            set_tests_properties(allocation_metrics_${size}_${mode} PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 110 RUN_SERIAL TRUE)
+            add_test(NAME validation_metrics_${size}_${mode}
+                COMMAND b18_registration_surge_test ${size} validation-${mode})
+            set_tests_properties(validation_metrics_${size}_${mode} PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 110 RUN_SERIAL TRUE)
+        endforeach()
+    endforeach()
+
+    foreach(scenario IN ITEMS stale failure)
+        add_test(NAME validation_metrics_${scenario} COMMAND b18_registration_surge_test validation-${scenario})
+        set_tests_properties(validation_metrics_${scenario} PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 12)
+    endforeach()
+
+    add_test(NAME surge_integration COMMAND b18_registration_surge_test 100 integration-check)
+    set_tests_properties(surge_integration PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30 RUN_SERIAL TRUE)
 
     add_test(NAME worker_group_ctrl_c COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/process_group_interrupt_test.py" "$<TARGET_FILE:b18_portal>")

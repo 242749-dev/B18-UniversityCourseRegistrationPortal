@@ -1,8 +1,10 @@
 #include "registration_surge.h"
 
+#include "clash_tab.h"
 #include "course_catalog.h"
 #include "dashboard_chart.h"
 #include "portal_tab.h"
+#include "seat_tab.h"
 
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -83,11 +85,12 @@ private:
     std::array<double, 2> rates_{};
 };
 
-RegistrationSurge::RegistrationSurge(portal::PortalTab& portal, WorkerGroup& workers, QWidget* parent)
+RegistrationSurge::RegistrationSurge(portal::PortalTab& portal, seat::SeatTab& seat,
+                                     clash::ClashTab& clash, WorkerGroup& workers, QWidget* parent)
     : QWidget(parent), portal_(portal), workers_(workers), count_(new QSpinBox(this)),
       start_(new QPushButton(tr("Start surge"), this)), pause_(new QPushButton(tr("Pause workers"), this)),
       resume_(new QPushButton(tr("Resume workers"), this)), stop_(new QPushButton(tr("Stop generating requests"), this)),
-      progress_(new QLabel(this)), groupStatus_(new QLabel(this)), message_(new QLabel(this)),
+      progress_(new QLabel(this)), timing_(new QLabel(this)), groupStatus_(new QLabel(this)), message_(new QLabel(this)),
       workerStatus_{new QLabel(this), new QLabel(this), new QLabel(this)}
 {
     auto* layout = ui::pageLayout(this);
@@ -188,6 +191,18 @@ RegistrationSurge::RegistrationSurge(portal::PortalTab& portal, WorkerGroup& wor
     summary->setLayout(bottom);
     summary->setMaximumHeight(250);
     layout->addWidget(summary, 1);
+    timing_->setObjectName(QStringLiteral("surgeAllocationTiming"));
+    timing_->setWordWrap(true);
+    layout->addWidget(timing_);
+    auto* metrics = new AllocationMetricsView(this);
+    auto* validation = new ValidationMetricsView(this);
+    auto* liveMetrics = new QHBoxLayout;
+    liveMetrics->addWidget(metrics, 1);
+    liveMetrics->addWidget(validation, 1);
+    layout->addLayout(liveMetrics);
+    connect(&clash, &clash::ClashTab::validationMeasured, validation, &ValidationMetricsView::addSample);
+    connect(&seat, &seat::SeatTab::allocationMeasured, metrics, &AllocationMetricsView::addSample);
+    connect(&seat, &seat::SeatTab::allocationMeasured, this, &RegistrationSurge::updateTiming);
 
     generator_.setInterval(10);
     connect(&generator_, &QTimer::timeout, this, &RegistrationSurge::generate);
@@ -196,6 +211,10 @@ RegistrationSurge::RegistrationSurge(portal::PortalTab& portal, WorkerGroup& wor
     connect(start_, &QPushButton::clicked, this, [this] {
         requested_ = count_->value();
         submitted_ = resolved_ = interrupted_ = 0;
+        startedAt_ = Clock::now();
+        finishedAt_.reset();
+        pausedAt_.reset();
+        pausedTime_ = {};
         message_->clear();
         elapsed_.start();
         lastSampleMs_ = 0;
@@ -287,6 +306,19 @@ void RegistrationSurge::updateControls()
 {
     const bool available = !closing_ && workers_.healthy() && portal_.canRegister();
     const bool idle = !generator_.isActive() && pending_.isEmpty();
+    if (startedAt_ && !finishedAt_) {
+        const auto now = Clock::now();
+        if (workers_.paused() && !pausedAt_) {
+            pausedAt_ = now;
+        } else if (!workers_.paused() && pausedAt_) {
+            pausedTime_ += now - *pausedAt_;
+            pausedAt_.reset();
+        }
+        if (idle) {
+            finishedAt_ = now;
+        }
+    }
+    updateTiming();
     start_->setEnabled(available && idle);
     count_->setEnabled(available && idle);
     stop_->setEnabled(!closing_ && generator_.isActive());
@@ -350,6 +382,29 @@ void RegistrationSurge::finishRun()
     }
     comparisonGuide_->setText(tr("%1 requests per run · elapsed time includes any pause").arg(requested_));
     comparison_->setRuns(requested_, runs[0]->seconds, runs[1]->seconds, runs[0]->rate, runs[1]->rate);
+}
+
+RegistrationSurge::Timing RegistrationSurge::timing() const
+{
+    if (!startedAt_) {
+        return {};
+    }
+    const auto end = finishedAt_.value_or(Clock::now());
+    const auto elapsed = end - *startedAt_;
+    const auto paused = pausedTime_ + (pausedAt_ ? end - *pausedAt_ : Clock::duration{});
+    return {std::chrono::duration<double>(elapsed).count(), std::chrono::duration<double>(elapsed - paused).count()};
+}
+
+void RegistrationSurge::updateTiming()
+{
+    if (!startedAt_) {
+        return;
+    }
+    const auto [elapsed, active] = timing();
+    const auto number = [](double value) { return QString::number(value, 'f', 2); };
+    timing_->setText(tr("Surge elapsed %1 s   Active %2 s   %3 resolved/s elapsed   %4 resolved/s active")
+        .arg(number(elapsed), number(active), number(elapsed > 0 ? resolved_ / elapsed : 0),
+             number(active > 0 ? resolved_ / active : 0)));
 }
 
 } // namespace b18::app

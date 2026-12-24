@@ -8,6 +8,7 @@
 #include <QWidget>
 
 #include <map>
+#include <chrono>
 #include <optional>
 
 class QLabel;
@@ -15,6 +16,8 @@ class QPushButton;
 class QSpinBox;
 
 namespace b18::portal { class PortalTab; }
+namespace b18::seat { class SeatTab; }
+namespace b18::clash { class ClashTab; }
 
 namespace b18::app {
 
@@ -25,8 +28,15 @@ class RegistrationSurge : public QWidget {
     Q_OBJECT
 
 public:
-    RegistrationSurge(portal::PortalTab& portal, WorkerGroup& workers, QWidget* parent = nullptr);
+    struct Timing {
+        double elapsedSeconds = 0;
+        double activeSeconds = 0;
+    };
+
+    RegistrationSurge(portal::PortalTab& portal, seat::SeatTab& seat, clash::ClashTab& clash,
+                      WorkerGroup& workers, QWidget* parent = nullptr);
     void finishSubmitting();
+    Timing timing() const;
 
 private:
     void generate();
@@ -39,7 +49,9 @@ private:
         double seconds;
         double rate;
     };
+    void updateTiming();
 
+    using Clock = std::chrono::steady_clock;
     portal::PortalTab& portal_;
     WorkerGroup& workers_;
     QTimer generator_;
@@ -56,6 +68,10 @@ private:
     int resolved_ = 0;
     int interrupted_ = 0;
     bool closing_ = false;
+    std::optional<Clock::time_point> startedAt_;
+    std::optional<Clock::time_point> finishedAt_;
+    std::optional<Clock::time_point> pausedAt_;
+    Clock::duration pausedTime_{};
 
     QSpinBox* count_;
     QPushButton* start_;
@@ -63,6 +79,7 @@ private:
     QPushButton* resume_;
     QPushButton* stop_;
     QLabel* progress_;
+    QLabel* timing_;
     QLabel* groupStatus_;
     QLabel* message_;
     std::array<QLabel*, 3> workerStatus_;

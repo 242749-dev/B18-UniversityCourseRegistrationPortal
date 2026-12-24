@@ -1,11 +1,13 @@
 #ifndef B18_APP_SEAT_TAB_H
 #define B18_APP_SEAT_TAB_H
 
+#include "allocation_metrics.h"
 #include "portal_process.h"
 #include "course_catalog.h"
 
 #include <QWidget>
 
+#include <optional>
 #include <unordered_map>
 
 class QComboBox;
@@ -19,6 +21,8 @@ namespace b18::app { class PerformanceChart; }
 
 namespace b18::seat {
 
+struct Control;
+
 class SeatTab : public QWidget {
     Q_OBJECT
 public:
@@ -29,6 +33,7 @@ public:
 signals:
     // Cumulative allocation decisions and jobs waiting for the allocator.
     void allocationProgress(qulonglong processed, qulonglong pending);
+    void allocationMeasured(const b18::app::AllocationSample& sample);
     void allocationReceived(const b18::ipc::Frame& frame);
     void waitlistPositionChanged(qulonglong requestId, qulonglong position);
     void workerStopped();
@@ -38,8 +43,15 @@ private:
     void showOutcome(const ipc::Message& result);
     void stopped(int status);
     void setRunning(bool running);
+    void publishMetrics();
+    void updateMetrics(const Control& totals);
 
     app::WorkerProcess process_;
+    app::AllocationSample metrics_{};
+    std::optional<app::AllocationSample> queueSample_;
+    std::uint64_t snapshotUs_ = 0;
+    std::optional<std::uint64_t> previousSnapshotUs_;
+    std::uint64_t previousProcessed_ = 0;
     std::unordered_map<std::uint64_t, int> rows_;
     std::unordered_map<std::uint64_t, QTableWidgetItem*> waitingRows_;
     QComboBox* policy_;

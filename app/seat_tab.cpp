@@ -136,6 +136,10 @@ SeatTab::SeatTab(const QString& fifoDirectory, QWidget* parent, app::WorkerGroup
     policyRow->addWidget(policy_);
     comparison->addLayout(policyRow);
 
+    auto* metricsView = new app::AllocationMetricsView(this);
+    connect(this, &SeatTab::allocationMeasured, metricsView, &app::AllocationMetricsView::addSample);
+    comparison->addWidget(metricsView, 1);
+
     auto* panels = new QHBoxLayout;
     panels->setSpacing(12);
     panels->addLayout(left, 3);
@@ -188,8 +192,24 @@ SeatTab::SeatTab(const QString& fifoDirectory, QWidget* parent, app::WorkerGroup
     connect(&process_, &app::WorkerProcess::channelError, status_, &QLabel::setText);
     connect(&process_, &app::WorkerProcess::exited, this, &SeatTab::stopped);
     auto* updates = new QTimer(this);
-    connect(updates, &QTimer::timeout, &process_, &app::WorkerProcess::refresh);
+    connect(updates, &QTimer::timeout, this, [this] {
+        if (metrics_.paused) {
+            publishMetrics();
+        } else {
+            process_.refresh();
+        }
+    });
     updates->start(300);
+    if (group) {
+        connect(group, &app::WorkerGroup::changed, this, [this, group] {
+            if (metrics_.paused != group->paused()) {
+                metrics_.paused = group->paused();
+                metrics_.requestsPerSecond = 0;
+                previousSnapshotUs_.reset();
+                publishMetrics();
+            }
+        });
+    }
 
     setRunning(false);
     if (!fifoDirectory.isEmpty() && process_.start(group, app::WorkerRole::Seat)) {
@@ -288,6 +308,11 @@ void SeatTab::receive(const ipc::Frame& frame)
         activity_->setText(tr("Receiver %1 · Allocator %2 · %3 KiB stack")
             .arg(flags & ReceiverActive ? tr("active") : tr("idle"),
                  flags & AllocatorBusy ? tr("busy") : tr("idle"), amount(event->third / 1024)));
+        // Stats starts a fresh snapshot even if the previous report was cut
+        // short by a full pipe. Only publish on receipt of its final frame.
+        queueSample_.emplace();
+        queueSample_->queue = event->first;
+        queueSample_->processed = event->second;
         emit allocationProgress(event->second, event->first);
         queue_->setText(tr("%1 pending · %2 processed").arg(amount(event->first), amount(event->second)));
         deliveries_->setToolTip(flags & PortalConnected ? tr("Student Portal reader connected")
@@ -326,6 +351,16 @@ void SeatTab::receive(const ipc::Frame& frame)
         break;
     case ControlType::OutputStats:
         deliveries_->setText(tr("%1 awaiting delivery").arg(amount(event->first)));
+        break;
+    case ControlType::AllocationQueue:
+        if (queueSample_) {
+            queueSample_->pending = queueSample_->queue + event->detail;
+            queueSample_->peakQueue = event->first;
+            snapshotUs_ = event->second;
+        }
+        break;
+    case ControlType::AllocationTotals:
+        updateMetrics(*event);
         break;
     case ControlType::WaitlistPosition:
         if (const auto row = rows_.find(event->first); row != rows_.end()) {
@@ -371,6 +406,40 @@ void SeatTab::receive(const ipc::Frame& frame)
     case ControlType::Compare:
         break;
     }
+}
+
+void SeatTab::publishMetrics()
+{
+    metrics_.time = std::chrono::steady_clock::now();
+    emit allocationMeasured(metrics_);
+}
+
+void SeatTab::updateMetrics(const Control& totals)
+{
+    if (!queueSample_) {
+        return;
+    }
+    const auto queue = *queueSample_;
+    queueSample_.reset();
+    if (!metrics_.paused) {
+        if (!previousSnapshotUs_) {
+            previousSnapshotUs_ = snapshotUs_;
+            previousProcessed_ = queue.processed;
+        } else if (snapshotUs_ - *previousSnapshotUs_ >= 200000) {
+            const auto intervalUs = snapshotUs_ - *previousSnapshotUs_;
+            metrics_.requestsPerSecond = (queue.processed - previousProcessed_) * 1000000.0 / intervalUs;
+            previousSnapshotUs_ = snapshotUs_;
+            previousProcessed_ = queue.processed;
+        }
+    }
+    metrics_.queue = queue.queue;
+    metrics_.pending = queue.pending;
+    metrics_.peakQueue = queue.peakQueue;
+    metrics_.processed = queue.processed;
+    metrics_.allocated = totals.first;
+    metrics_.waitlisted = totals.second;
+    metrics_.meanWaitMs = queue.processed ? totals.third / (1000.0 * queue.processed) : 0;
+    publishMetrics();
 }
 
 void SeatTab::stopped(int status)

@@ -2,6 +2,7 @@
 #include "scheduling.h"
 
 #include "ipc/pipe_channel.h"
+#include "worker_signals.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -32,6 +33,13 @@ using ipc::ValidationStatus;
 constexpr int fifoRetryMs = 25;
 constexpr std::size_t allocatorStackSize = 1024 * 1024;
 
+volatile std::sig_atomic_t refreshRequested = 0;
+
+void requestStats(int) noexcept
+{
+    refreshRequested = 1;
+}
+
 struct CourseState {
     struct Registration {
         AllocationStatus status;
@@ -61,16 +69,14 @@ public:
 
     int run()
     {
-        sigset_t mask;
-        sigemptyset(&mask);
-        sigaddset(&mask, SIGINT);
-        sigaddset(&mask, SIGUSR2);
-        if (pthread_sigmask(SIG_BLOCK, &mask, nullptr) != 0 || signal(SIGPIPE, SIG_IGN) == SIG_ERR
+        sigset_t interruptMask, waitMask;
+        if (!configureWorkerSignals(SIGUSR2, requestStats, interruptMask, waitMask)
+            || signal(SIGPIPE, SIG_IGN) == SIG_ERR
             || !nonblocking(STDIN_FILENO) || !nonblocking(STDOUT_FILENO)) {
             return 1;
         }
 
-        FileDescriptor signals(signalfd(-1, &mask, SFD_NONBLOCK | SFD_CLOEXEC));
+        FileDescriptor signals(signalfd(-1, &interruptMask, SFD_NONBLOCK | SFD_CLOEXEC));
         stopped_.reset(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
         resultsReady_.reset(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
         if (!signals || !stopped_ || !resultsReady_ || sem_init(&pending_, 0, 0) != 0) {
@@ -94,7 +100,7 @@ public:
             pthread_attr_destroy(&attributes);
         }
 
-        const bool ok = haveReceiver && watchSignals(signals.get());
+        const bool ok = haveReceiver && watchSignals(signals.get(), waitMask);
         stop();
         if (haveReceiver) {
             pthread_join(receiver, nullptr);
@@ -147,23 +153,21 @@ private:
         serviceWake_.notify_all();
     }
 
-    bool watchSignals(int signals)
+    bool watchSignals(int signals, const sigset_t& waitMask)
     {
-        // Both threads inherit the mask. No work runs in a signal handler.
         reportStats();
         pollfd descriptors[]{{signals, POLLIN, 0}, {stopped_.get(), POLLIN, 0}};
         while (!stopping_) {
-            if (poll(descriptors, 2, -1) < 0) {
-                if (errno == EINTR) {
-                    continue;
-                }
+            const int events = ppoll(descriptors, 2, nullptr, &waitMask);
+            if (events < 0 && errno != EINTR) {
                 return false;
             }
-            signalfd_siginfo info{};
-            while (!stopping_ && read(signals, &info, sizeof(info)) == sizeof(info)) {
-                if (info.ssi_signo == SIGINT) {
-                    return true;
-                }
+            if (events > 0 && descriptors[0].revents) {
+                signalfd_siginfo interrupt{};
+                return read(signals, &interrupt, sizeof(interrupt)) == sizeof(interrupt);
+            }
+            if (refreshRequested && !stopping_) {
+                refreshRequested = 0;
                 reportStats();
             }
         }
@@ -203,7 +207,7 @@ private:
 
     void reportStats()
     {
-        std::array<Control, courses.size() + 2> snapshot{};
+        std::array<Control, courses.size() + 4> snapshot{};
         IoResult status = IoResult::FrameReady;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -222,6 +226,12 @@ private:
             for (std::size_t index = 0; index < courses.size(); ++index) {
                 snapshot[index + 2] = courseStats(index);
             }
+            // Both metrics frames come from the same locked snapshot.
+            snapshot[snapshot.size() - 2] = {ControlType::AllocationQueue,
+                static_cast<std::uint8_t>(busy_ && !comparing_), peakQueue_,
+                static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count())};
+            snapshot.back() = {ControlType::AllocationTotals, 0, allocated_, waitlisted_, totalWaitingUs_};
             // Keep snapshots ordered with seat changes and avoid blocking SIGINT.
             for (const auto& control : snapshot) {
                 status = ipc::writeFrame(STDOUT_FILENO, encodeControl(control));
@@ -287,7 +297,7 @@ private:
             if (stopping_) {
                 return;
             }
-            if (descriptors[5].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            if ((descriptors[3].revents | descriptors[5].revents) & (POLLERR | POLLHUP | POLLNVAL)) {
                 stop();
                 return;
             }
@@ -306,8 +316,15 @@ private:
                 nextOutput = Clock::now() + Milliseconds{fifoRetryMs};
             }
             if (descriptors[3].revents & POLLIN) {
-                std::uint64_t value;
-                read(resultsReady_.get(), &value, sizeof(value));
+                eventfd_t value;
+                int status;
+                do {
+                    status = eventfd_read(resultsReady_.get(), &value);
+                } while (status < 0 && errno == EINTR);
+                if (status < 0 && errno != EAGAIN) {
+                    stop();
+                    return;
+                }
             }
             if (results && !stopping_) {
                 flushResults(results);
@@ -400,6 +417,7 @@ private:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 jobs_.push_back(makeJob(*request, course, arrival));
+                peakQueue_ = std::max(peakQueue_, jobs_.size());
             }
             sem_post(&pending_);
         }
@@ -657,8 +675,10 @@ private:
                     updates.control({ControlType::Notice, static_cast<std::uint8_t>(Notice::DuplicateRegistration),
                                      result.requestId});
                 } else if (available) {
+                    ++allocated_;
                     ++course.occupied;
                 } else {
+                    ++waitlisted_;
                     registration.sequence = course.nextSequence++;
                     course.waitlist.emplace(registration.sequence, result.studentId);
                     registration.position = course.waitlist.size();
@@ -675,6 +695,7 @@ private:
                 recheckOtherWaitlists(job.course, result.studentId, updates);
             }
             ++completed_;
+            totalWaitingUs_ += std::chrono::duration_cast<std::chrono::microseconds>(job.waiting).count();
             busy_ = false;
         }
         publish(updates);
@@ -736,6 +757,7 @@ private:
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     jobs_.push_back(*job);
+                    peakQueue_ = std::max(peakQueue_, jobs_.size());
                     busy_ = false;
                 }
                 sem_post(&pending_);
@@ -804,6 +826,10 @@ private:
     bool comparing_ = false;
     bool busy_ = false;
     std::uint64_t completed_ = 0;
+    std::uint64_t allocated_ = 0;
+    std::uint64_t waitlisted_ = 0;
+    std::uint64_t totalWaitingUs_ = 0;
+    std::size_t peakQueue_ = 0;
     std::size_t stackSize_ = 0;
 };
 

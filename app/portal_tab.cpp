@@ -332,6 +332,7 @@ std::uint64_t PortalTab::submitRegistration(std::uint64_t studentId, std::uint64
     requests_->setItem(row, 5, new QTableWidgetItem(QStringLiteral("—")));
     requests_->setItem(row, 6, new QTableWidgetItem(QStringLiteral("—")));
     setStatus(request.requestId, RequestState::Queued);
+    emit registrationSubmitted(request.requestId);
     return request.requestId;
 }
 
@@ -364,10 +365,10 @@ void PortalTab::receive(const ipc::Frame& frame)
         QString outcome = tr("timetable clash");
         if (result->allocation == ipc::AllocationStatus::Allocated) {
             state = RequestState::Completed;
-            outcome = tr("seat allocated");
+            outcome = tr("seat confirmed");
         } else if (result->allocation == ipc::AllocationStatus::Waitlisted) {
             state = RequestState::Waiting;
-            outcome = tr("added to waiting list");
+            outcome = tr("waiting list entry confirmed");
         }
         setStatus(result->requestId, state);
         log(tr("Request %1 — %2.").arg(amount(result->requestId), outcome));

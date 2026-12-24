@@ -1,0 +1,16 @@
+FCFS: 230.68 ms mean wait, 268.57 ms mean turnaround, 26.39 requests/s. SJF: 141.03 ms mean wait, 178.89 ms mean turnaround, 26.41 requests/s.
+Priority: 79.00 ms mean wait, 91.36 ms mean turnaround, 80.86 requests/s. Round Robin: 107.19 ms mean wait, 120.55 ms mean turnaround, 74.77 requests/s.
+1 pages, FIFO: 0 hits, 24 misses, 24 faults, 0.0% hit rate
+1 pages, LRU: 0 hits, 24 misses, 24 faults, 0.0% hit rate
+2 pages, FIFO: 3 hits, 21 misses, 21 faults, 12.5% hit rate
+2 pages, LRU: 5 hits, 19 misses, 19 faults, 20.8% hit rate
+3 pages, FIFO: 7 hits, 17 misses, 17 faults, 29.2% hit rate
+3 pages, LRU: 10 hits, 14 misses, 14 faults, 41.7% hit rate
+4 pages, FIFO: 9 hits, 15 misses, 15 faults, 37.5% hit rate
+4 pages, LRU: 11 hits, 13 misses, 13 faults, 45.8% hit rate
+5 pages, FIFO: 14 hits, 10 misses, 10 faults, 58.3% hit rate
+5 pages, LRU: 16 hits, 8 misses, 8 faults, 66.7% hit rate
+6 pages, FIFO: 18 hits, 6 misses, 6 faults, 75.0% hit rate
+6 pages, LRU: 18 hits, 6 misses, 6 faults, 75.0% hit rate
+Paused panel Submitted 100 / 100   In flight 90   Resolved 10   Interrupted 0
+Completed panel Submitted 100 / 100   In flight 0   Resolved 100   Interrupted 0

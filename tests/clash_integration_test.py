@@ -86,6 +86,23 @@ class ClashTest(unittest.TestCase):
         self.assertEqual(frames.read(), (b"B18P", 1, 2, 1, 0, 3, 555, 101))
         self.assertEqual(frames.read(), (b"B18P", 1, 2, 2, 0, 4, 555, 102))
 
+    def test_validation_queue_metrics(self):
+        # One atomic write lets the receiver enqueue the batch under its lock
+        # before the validator can take its first job.
+        batch = b"".join(request(number, 101 if number % 2 else 102) for number in range(1, 65))
+        self.assertEqual(os.write(self.writer, batch), len(batch))
+        seat = Frames(self.reader)
+        deliveries = [seat.read() for _ in range(64)]
+        self.assertEqual([item[5] for item in deliveries], list(range(1, 65)))
+        self.assertEqual([item[3] for item in deliveries], [1, 2] * 32)
+        totals = self.until(lambda f: f[:3] == (b"B18C", 1, 7) and f[5:7] == (32, 32))
+        snapshot = self.until(lambda f: f[:3] == (b"B18C", 1, 8))
+        self.assertGreater(totals[7], 0)
+        self.assertGreaterEqual(snapshot[5], snapshot[6])
+        self.assertGreater(snapshot[6], 0)
+        self.assertEqual(snapshot[7], 64)
+        self.until(lambda f: f[:3] == (b"B18C", 1, 6) and f[5:] == (64, 0, 0))
+
     def test_gui_loss(self):
         self.worker.stdin.close()
         self.assertEqual(self.worker.wait(timeout=3), 0)

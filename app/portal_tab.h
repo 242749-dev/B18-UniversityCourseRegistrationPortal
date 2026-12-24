@@ -38,6 +38,7 @@ public:
 
 signals:
     void registrationAvailabilityChanged();
+    void registrationSubmitted(qulonglong requestId);
     void registrationFinished(qulonglong requestId, bool interrupted);
     void allocationReceived(const b18::ipc::Frame& frame);
     void timetableFeedback(const b18::ipc::Frame& frame);
