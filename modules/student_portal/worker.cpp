@@ -390,6 +390,13 @@ private:
 
             seatPeerSeen_ = true;
             const auto result = ipc::decode(reader.frame());
+            if (result && (result->type == ipc::MessageType::RegistrationUpdate
+                           || result->type == ipc::MessageType::TimetableRelease
+                           || result->type == ipc::MessageType::PromotionRequest
+                           || result->type == ipc::MessageType::PromotionSettlement)) {
+                send(reader.frame());
+                continue;
+            }
             if (!result || result->type != ipc::MessageType::AllocationResult) {
                 notify(Notice::BadSeatFrame);
                 continue;

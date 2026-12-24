@@ -130,7 +130,8 @@ private:
             jobs_.pop_front();
             totalWaitNs_ += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - queuedAt).count();
             const auto conflict = timetable_.reserve(request);
-            request.type = ipc::MessageType::ValidationResult;
+            request.type = request.type == ipc::MessageType::PromotionRequest
+                ? ipc::MessageType::PromotionValidation : ipc::MessageType::ValidationResult;
             request.validation = conflict ? ipc::ValidationStatus::Clash : ipc::ValidationStatus::Clear;
             if (conflict) {
                 ++clashes_;
@@ -157,9 +158,24 @@ private:
                 report_ = true;
                 return;
             }
-            if (msg && msg->type == ipc::MessageType::AllocationResult) {
+            if (msg && (msg->type == ipc::MessageType::AllocationResult
+                        || msg->type == ipc::MessageType::PromotionSettlement)) {
                 timetable_.settle(*msg);
                 return;
+            }
+            if (msg && indexOf(msg->courseId) < courses.size()) {
+                if (msg->type == ipc::MessageType::TimetableRelease) {
+                    timetable_.release(*msg);
+                    results_.push_back(frame);
+                    gui_.push_back(frame);
+                    return;
+                }
+                if (msg->type == ipc::MessageType::PromotionRequest) {
+                    jobs_.push_back({*msg, Clock::now()});
+                    peakQueue_ = std::max(peakQueue_, jobs_.size());
+                    sem_post(&pending_);
+                    return;
+                }
             }
         } else if (msg && msg->type == ipc::MessageType::RegistrationRequest
                    && indexOf(msg->courseId) < courses.size() && seen_.insert(msg->requestId).second) {

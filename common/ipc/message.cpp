@@ -32,6 +32,22 @@ bool isValid(const Message& message)
         return (message.validation == V::Clear
                 && (message.allocation == A::Allocated || message.allocation == A::Waitlisted))
             || (message.validation == V::Clash && message.allocation == A::Skipped);
+    case MessageType::RemovalRequest:
+        return message.validation == V::Pending
+            && (message.allocation == A::Allocated || message.allocation == A::Waitlisted);
+    case MessageType::RegistrationUpdate:
+        return message.validation == V::Clear
+            && (message.allocation == A::Allocated || message.allocation == A::Cancelled
+                || message.allocation == A::LeftWaitlist || message.allocation == A::RemovalRejected);
+    case MessageType::TimetableRelease:
+    case MessageType::PromotionRequest:
+        return message.validation == V::Pending && message.allocation == A::Pending;
+    case MessageType::PromotionValidation:
+        return (message.validation == V::Clear || message.validation == V::Clash)
+            && message.allocation == A::Pending;
+    case MessageType::PromotionSettlement:
+        return message.validation == V::Clear
+            && (message.allocation == A::Allocated || message.allocation == A::Waitlisted);
     }
     return false;
 }
