@@ -101,7 +101,8 @@ private:
             auto request = jobs_.front();
             jobs_.pop_front();
             const auto conflict = timetable_.reserve(request);
-            request.type = ipc::MessageType::ValidationResult;
+            request.type = request.type == ipc::MessageType::PromotionRequest
+                ? ipc::MessageType::PromotionValidation : ipc::MessageType::ValidationResult;
             request.validation = conflict ? ipc::ValidationStatus::Clash : ipc::ValidationStatus::Clear;
             if (conflict) {
                 gui_.push_back(encodeControl({Type::Conflict, 0, request.requestId, conflict}));
@@ -109,7 +110,9 @@ private:
             const auto frame = *ipc::encode(request);
             gui_.push_back(frame);
             results_.push_back(frame);
-            ++validated_;
+            if (request.type == ipc::MessageType::ValidationResult) {
+                ++validated_;
+            }
             report_ = true;
         }
     }
@@ -126,9 +129,23 @@ private:
                 report_ = true;
                 return;
             }
-            if (msg && msg->type == ipc::MessageType::AllocationResult) {
+            if (msg && (msg->type == ipc::MessageType::AllocationResult
+                        || msg->type == ipc::MessageType::PromotionSettlement)) {
                 timetable_.settle(*msg);
                 return;
+            }
+            if (msg && indexOf(msg->courseId) < courses.size()) {
+                if (msg->type == ipc::MessageType::TimetableRelease) {
+                    timetable_.release(*msg);
+                    results_.push_back(frame);
+                    gui_.push_back(frame);
+                    return;
+                }
+                if (msg->type == ipc::MessageType::PromotionRequest) {
+                    jobs_.push_back(*msg);
+                    sem_post(&pending_);
+                    return;
+                }
             }
         } else if (msg && msg->type == ipc::MessageType::RegistrationRequest
                    && indexOf(msg->courseId) < courses.size() && seen_.insert(msg->requestId).second) {

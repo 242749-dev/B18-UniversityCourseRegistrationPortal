@@ -1,17 +1,17 @@
 #include "seat_tab.h"
 
 #include "performance_chart.h"
+#include "dashboard_style.h"
 #include "seat_allocator/control.h"
 #include "seat_allocator/scheduling.h"
 
 #include <QComboBox>
 #include <QGridLayout>
-#include <QGroupBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
-#include <QSplitter>
+#include <QProgressBar>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
@@ -24,19 +24,6 @@ namespace {
 QString amount(std::uint64_t value)
 {
     return QString::number(static_cast<qulonglong>(value));
-}
-
-void configureTable(QTableWidget& table, const QStringList& labels, int stretchColumn)
-{
-    table.setColumnCount(labels.size());
-    table.setHorizontalHeaderLabels(labels);
-    table.setSelectionBehavior(QAbstractItemView::SelectRows);
-    table.setEditTriggers(QAbstractItemView::NoEditTriggers);
-    table.setAlternatingRowColors(true);
-    table.verticalHeader()->hide();
-    table.horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    table.horizontalHeader()->setResizeContentsPrecision(24);
-    table.horizontalHeader()->setSectionResizeMode(stretchColumn, QHeaderView::Stretch);
 }
 
 void appendRow(QTableWidget& table, const QStringList& values)
@@ -69,81 +56,114 @@ SeatTab::SeatTab(const QString& fifoDirectory, QWidget* parent, app::WorkerGroup
       chart_(new app::PerformanceChart({tr("Priority"), tr("Round Robin")},
           tr("Run the benchmark to compare both policies on the same 12 requests."), this))
 {
-    auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(22, 18, 22, 18);
-    layout->setSpacing(12);
+    namespace ui = app::ui;
+    auto* layout = ui::pageLayout(this);
 
-    auto* heading = new QLabel(tr("Seat allocation"), this);
-    QFont title = heading->font();
-    title.setPointSize(title.pointSize() + 7);
-    title.setBold(true);
-    heading->setFont(title);
-    layout->addWidget(heading);
+    auto* capacityTitle = new QHBoxLayout;
+    capacityTitle->addWidget(ui::text(tr("Course capacity"), "section", this), 1);
+    auto* capacityDetails = new QPushButton(tr("Capacity details"), this);
+    capacityDetails->setCheckable(true);
+    capacityTitle->addWidget(capacityDetails);
+    layout->addLayout(capacityTitle);
 
-    auto* live = new QGroupBox(tr("Worker status"), this);
-    auto* worker = new QGridLayout(live);
-    worker->addWidget(new QLabel(tr("Process PID"), live), 0, 0);
-    worker->addWidget(pid_, 1, 0);
-    worker->addWidget(new QLabel(tr("Allocation queue"), live), 0, 1);
-    worker->addWidget(queue_, 1, 1);
-    worker->addWidget(new QLabel(tr("FIFO delivery"), live), 0, 2);
-    worker->addWidget(deliveries_, 1, 2);
-    worker->addWidget(new QLabel(tr("Thread activity"), live), 0, 3);
-    worker->addWidget(activity_, 1, 3);
-    worker->addWidget(refresh_, 1, 4);
-    worker->setColumnStretch(3, 1);
-    layout->addWidget(live);
-
-    auto* toolbar = new QHBoxLayout;
-    auto* policyLabel = new QLabel(tr("Scheduling &policy"), this);
-    policyLabel->setBuddy(policy_);
-    policy_->addItem(tr("Priority (course priority)"));
-    policy_->addItem(tr("Round Robin (%1 ms quantum)").arg(quantum.count()));
-    toolbar->addWidget(policyLabel);
-    toolbar->addWidget(policy_);
-    toolbar->addWidget(status_, 1);
-    layout->addLayout(toolbar);
-
-    configureTable(*courses_, {tr("Course"), tr("Total"), tr("Occupied"), tr("Available"), tr("Waitlisted")}, 0);
+    auto* courseCards = new QHBoxLayout;
+    courseCards->setSpacing(10);
+    ui::table(*courses_, {tr("Course"), tr("Total"), tr("Occupied"), tr("Available"), tr("Waitlisted")}, 0);
     for (std::size_t index = 0; index < courses.size(); ++index) {
-        appendRow(*courses_, {courseName(courses[index].id), amount(rules[index].capacity), QStringLiteral("0"),
-                              amount(rules[index].capacity), QStringLiteral("0")});
+        const auto name = courseName(courses[index].id);
+        const auto total = rules[index].capacity;
+        appendRow(*courses_, {name, amount(total), QStringLiteral("0"), amount(total), QStringLiteral("0")});
+        auto* course = ui::card(this);
+        auto* code = ui::text(name.section(QStringLiteral(" · "), 0, 0), "section", this);
+        course->addWidget(code);
+        auto* fullName = ui::text(name.section(QStringLiteral(" · "), 1), "muted", this);
+        course->addWidget(fullName, 1);
+        availability_[index] = ui::text(tr("%1 available").arg(total), "metric", this);
+        course->addWidget(availability_[index]);
+        capacity_[index] = new QProgressBar(this);
+        capacity_[index]->setRange(0, total);
+        capacity_[index]->setValue(0);
+        capacity_[index]->setFixedHeight(7);
+        capacity_[index]->setTextVisible(false);
+        capacity_[index]->setAccessibleName(tr("%1 seat utilization").arg(code->text()));
+        course->addWidget(capacity_[index]);
+        utilization_[index] = ui::text(tr("0 / %1 occupied · 0 waiting").arg(total), "muted", this);
+        course->addWidget(utilization_[index]);
+        courseCards->addWidget(course->parentWidget(), 1);
     }
-    courses_->setFixedHeight(courses_->horizontalHeader()->sizeHint().height()
-                             + courses_->verticalHeader()->defaultSectionSize() * courses_->rowCount()
-                             + courses_->frameWidth() * 2 + 2);
-    configureTable(*requests_, {tr("Request"), tr("Student"), tr("Course"), tr("Outcome")}, 3);
-    configureTable(*waitlist_, {tr("Student"), tr("Course"), tr("Position")}, 1);
-    requests_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    layout->addLayout(courseCards);
+    courses_->setFixedHeight(169);
+    courses_->hide();
+    connect(capacityDetails, &QPushButton::toggled, courses_, &QTableWidget::setVisible);
+    layout->addWidget(courses_);
 
-    auto* left = new QWidget(this);
-    auto* leftLayout = new QVBoxLayout(left);
-    leftLayout->setContentsMargins(0, 0, 0, 0);
-    leftLayout->addWidget(new QLabel(tr("Course capacity"), left));
-    leftLayout->addWidget(courses_);
-    leftLayout->addWidget(new QLabel(tr("Allocation requests"), left));
-    leftLayout->addWidget(requests_, 1);
+    ui::table(*requests_, {tr("ID"), tr("Student"), tr("Course"), tr("Outcome")}, 3, 3);
+    ui::table(*waitlist_, {tr("Student"), tr("Course"), tr("Position")}, 1);
+    for (auto* table : {requests_, waitlist_}) {
+        const int student = table == requests_ ? 1 : 0;
+        const int course = student + 1;
+        table->horizontalHeader()->setSectionResizeMode(student, QHeaderView::Interactive);
+        table->setColumnWidth(student, 86);
+        if (table == requests_) {
+            table->horizontalHeader()->setSectionResizeMode(course, QHeaderView::Interactive);
+            table->setColumnWidth(course, 92);
+        }
+    }
+    auto* allocations = ui::card(this);
+    allocations->addWidget(ui::text(tr("Allocation history"), "section", this));
+    allocations->addWidget(requests_, 1);
+    auto* waiting = ui::card(this);
+    waiting->addWidget(ui::text(tr("Course waitlists"), "section", this));
+    waiting->addWidget(waitlist_, 1);
+    auto* left = new QVBoxLayout;
+    left->setSpacing(12);
+    left->addWidget(allocations->parentWidget(), 3);
+    left->addWidget(waiting->parentWidget(), 2);
 
-    auto* right = new QWidget(this);
-    right->setMinimumWidth(325);
-    auto* rightLayout = new QVBoxLayout(right);
-    rightLayout->setContentsMargins(0, 0, 0, 0);
-    auto* benchmarkRow = new QHBoxLayout;
-    benchmarkRow->addWidget(new QLabel(tr("Scheduling comparison"), right), 1);
-    benchmarkRow->addWidget(benchmark_);
-    rightLayout->addLayout(benchmarkRow);
-    rightLayout->addWidget(chart_);
-    rightLayout->addWidget(new QLabel(tr("Waiting lists"), right));
-    rightLayout->addWidget(waitlist_, 1);
+    auto* comparison = ui::card(this);
+    auto* compareRow = new QHBoxLayout;
+    compareRow->addWidget(ui::text(tr("Scheduling benchmark"), "section", this), 1);
+    compareRow->addWidget(benchmark_);
+    comparison->addLayout(compareRow);
+    comparison->addWidget(ui::text(tr("Priority vs Round Robin · 12 requests per policy"), "muted", this));
+    comparison->addWidget(chart_, 1);
+    auto* policyRow = new QHBoxLayout;
+    auto* policyLabel = ui::text(tr("Live scheduling &policy"), "field", this);
+    policyLabel->setBuddy(policy_);
+    policy_->addItem(tr("Priority"));
+    policy_->addItem(tr("Round Robin · %1 ms").arg(quantum.count()));
+    policyRow->addWidget(policyLabel, 1);
+    policyRow->addWidget(policy_);
+    comparison->addLayout(policyRow);
 
-    auto* panels = new QSplitter(this);
-    panels->setChildrenCollapsible(false);
-    panels->addWidget(left);
-    panels->addWidget(right);
-    panels->setStretchFactor(0, 2);
-    panels->setStretchFactor(1, 1);
-    panels->setSizes({740, 410});
-    layout->addWidget(panels, 1);
+    auto* panels = new QHBoxLayout;
+    panels->setSpacing(12);
+    panels->addLayout(left, 3);
+    panels->addWidget(comparison->parentWidget(), 2);
+    layout->addLayout(panels, 1);
+
+    auto* worker = ui::card(this);
+    worker->setContentsMargins(12, 7, 12, 7);
+    auto* workerRow = new QHBoxLayout;
+    workerRow->addWidget(ui::text(tr("Worker PID"), "field", this));
+    workerRow->addWidget(pid_);
+    workerRow->addSpacing(8);
+    workerRow->addWidget(queue_);
+    workerRow->addSpacing(8);
+    workerRow->addWidget(deliveries_, 1);
+    auto* workerDetails = new QPushButton(tr("Worker details"), this);
+    workerDetails->setCheckable(true);
+    workerRow->addWidget(refresh_);
+    workerRow->addWidget(workerDetails);
+    worker->addLayout(workerRow);
+    status_->setWordWrap(true);
+    worker->addWidget(activity_);
+    worker->addWidget(status_);
+    activity_->hide();
+    status_->hide();
+    connect(workerDetails, &QPushButton::toggled, activity_, &QLabel::setVisible);
+    connect(workerDetails, &QPushButton::toggled, status_, &QLabel::setVisible);
+    layout->addWidget(worker->parentWidget());
 
     pid_->setObjectName(QStringLiteral("seatWorkerPid"));
     policy_->setObjectName(QStringLiteral("seatPolicy"));
@@ -195,23 +215,49 @@ void SeatTab::showOutcome(const ipc::Message& result)
     }
     auto* outcome = requests_->item(row->second, 3);
     const bool duplicate = outcome->data(Qt::UserRole).toBool();
+    if (result.allocation != ipc::AllocationStatus::Waitlisted
+        && result.allocation != ipc::AllocationStatus::RemovalRejected) {
+        outcome->setToolTip({});
+        const auto waiting = waitingRows_.find(result.requestId);
+        if (waiting != waitingRows_.end()) {
+            waitlist_->removeRow(waiting->second->row());
+            waitingRows_.erase(waiting);
+        }
+    }
     switch (result.allocation) {
     case ipc::AllocationStatus::Allocated:
-        outcome->setText(duplicate ? tr("Already allocated") : tr("Allocated"));
+        app::ui::status(outcome, app::ui::Tone::Success);
+        if (result.type == ipc::MessageType::RegistrationUpdate && !duplicate) {
+            outcome->setText(tr("Promoted"));
+        } else {
+            outcome->setText(duplicate ? tr("Already allocated") : tr("Allocated"));
+        }
         break;
     case ipc::AllocationStatus::Waitlisted:
     {
+        app::ui::status(outcome, app::ui::Tone::Warning);
         const auto position = outcome->data(Qt::UserRole + 1).toString();
         outcome->setText(duplicate ? tr("Already waitlisted") : tr("Waitlisted"));
         outcome->setToolTip(tr("Waitlist position %1").arg(position));
         if (!duplicate) {
             appendRow(*waitlist_, {amount(result.studentId), courseName(result.courseId), position});
+            waitingRows_.emplace(result.requestId, waitlist_->item(waitlist_->rowCount() - 1, 2));
         }
         break;
     }
     case ipc::AllocationStatus::Skipped:
         outcome->setText(tr("Timetable clash"));
+        app::ui::status(outcome, app::ui::Tone::Error);
         break;
+    case ipc::AllocationStatus::Cancelled:
+        outcome->setText(tr("Cancelled"));
+        app::ui::status(outcome, app::ui::Tone::Neutral);
+        break;
+    case ipc::AllocationStatus::LeftWaitlist:
+        outcome->setText(tr("Left waitlist"));
+        app::ui::status(outcome, app::ui::Tone::Neutral);
+        break;
+    case ipc::AllocationStatus::RemovalRejected:
     case ipc::AllocationStatus::Pending:
         break;
     }
@@ -219,9 +265,12 @@ void SeatTab::showOutcome(const ipc::Message& result)
 
 void SeatTab::receive(const ipc::Frame& frame)
 {
-    if (const auto result = ipc::decode(frame); result && result->type == ipc::MessageType::AllocationResult) {
+    if (const auto result = ipc::decode(frame); result && (result->type == ipc::MessageType::AllocationResult
+                                                         || result->type == ipc::MessageType::RegistrationUpdate)) {
         showOutcome(*result);
-        emit allocationReceived(frame);
+        if (result->type == ipc::MessageType::AllocationResult) {
+            emit allocationReceived(frame);
+        }
         return;
     }
     const auto event = decodeControl(frame);
@@ -252,13 +301,19 @@ void SeatTab::receive(const ipc::Frame& frame)
             courses_->item(row, 2)->setText(amount(event->second));
             courses_->item(row, 3)->setText(amount(rules[index].capacity - event->second));
             courses_->item(row, 4)->setText(amount(event->third));
+            const auto total = rules[index].capacity;
+            availability_[index]->setText(tr("%1 available").arg(total - event->second));
+            capacity_[index]->setValue(event->second);
+            utilization_[index]->setText(tr("%1 / %2 occupied · %3 waiting").arg(event->second).arg(total).arg(event->third));
         }
         break;
     }
     case ControlType::Queued:
         rows_.emplace(event->first, requests_->rowCount());
-        appendRow(*requests_, {amount(event->first), amount(event->second), courseName(event->third),
-                               tr("Queued")});
+        appendRow(*requests_, {amount(event->first), amount(event->second),
+                               courseName(event->third).section(QStringLiteral(" · "), 0, 0), tr("Queued")});
+        app::ui::status(requests_->item(requests_->rowCount() - 1, 3), app::ui::Tone::Info);
+        requests_->item(requests_->rowCount() - 1, 1)->setToolTip(amount(event->second));
         status_->setText(tr("Receiving timetable validations"));
         break;
     case ControlType::Comparison:
@@ -274,8 +329,17 @@ void SeatTab::receive(const ipc::Frame& frame)
         break;
     case ControlType::WaitlistPosition:
         if (const auto row = rows_.find(event->first); row != rows_.end()) {
-            requests_->item(row->second, 3)->setData(Qt::UserRole + 1, amount(event->second));
+            auto* outcome = requests_->item(row->second, 3);
+            const auto position = amount(event->second);
+            outcome->setData(Qt::UserRole + 1, position);
+            if (outcome->text() == tr("Waitlisted") || outcome->text() == tr("Already waitlisted")) {
+                outcome->setToolTip(tr("Waitlist position %1").arg(position));
+            }
+            if (const auto waiting = waitingRows_.find(event->first); waiting != waitingRows_.end()) {
+                waiting->second->setText(position);
+            }
         }
+        emit waitlistPositionChanged(event->first, event->second);
         break;
     case ControlType::Notice:
         switch (static_cast<Notice>(event->detail)) {
@@ -314,6 +378,7 @@ void SeatTab::stopped(int status)
     const auto lastPid = pid_->text();
     pid_->setText(tr("%1 (stopped)").arg(lastPid));
     activity_->setText(tr("Stopped"));
+    status_->show();
     setRunning(false);
     if (status >= 0 && WIFSIGNALED(status)) {
         status_->setText(tr("Seat Allocator stopped on signal %1").arg(WTERMSIG(status)));

@@ -115,7 +115,7 @@ public:
                 return courses[i].id;
             }
         }
-        if (!registrations.allocated[index] && pending_.emplace(request.requestId, request).second) {
+        if (pending_.emplace(request.requestId, request).second) {
             ++registrations.pending[index];
             registrations.reserved.set(index);
             cache_.update(student, registrations.reserved);
@@ -140,6 +140,21 @@ public:
             cache_.update(result.studentId, registrations.reserved);
         }
         pending_.erase(it);
+    }
+
+    void release(const ipc::Message& request)
+    {
+        const auto found = registrations_.find(request.studentId);
+        if (found == registrations_.end()) {
+            return;
+        }
+        auto& registrations = found->second;
+        const auto index = indexOf(request.courseId);
+        registrations.allocated.reset(index);
+        if (registrations.pending[index] == 0) {
+            registrations.reserved.reset(index);
+            cache_.update(request.studentId, registrations.reserved);
+        }
     }
 
 private:

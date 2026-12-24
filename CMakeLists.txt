@@ -29,9 +29,9 @@ add_executable(b18_clash_worker modules/timetable_clash_checker/worker.cpp)
 target_link_libraries(b18_clash_worker PRIVATE b18_ipc Threads::Threads)
 
 add_library(b18_portal_ui
-    app/clash_tab.cpp app/portal_process.cpp app/portal_tab.cpp app/seat_tab.cpp
+    app/clash_tab.cpp app/dashboard_style.cpp app/dashboard_assets.qrc app/portal_process.cpp app/portal_tab.cpp app/seat_tab.cpp
     app/registration_surge.cpp app/registration_window.cpp app/worker_group.cpp)
-set_target_properties(b18_portal_ui PROPERTIES AUTOMOC ON)
+set_target_properties(b18_portal_ui PROPERTIES AUTOMOC ON AUTORCC ON)
 target_link_libraries(b18_portal_ui PUBLIC Qt5::Widgets b18_ipc PRIVATE b18_portal_scheduling Threads::Threads)
 
 add_executable(b18_portal app/main.cpp)
@@ -102,6 +102,17 @@ if(BUILD_TESTING)
     add_dependencies(b18_clash_widget_test b18_portal_worker b18_clash_worker b18_seat_worker)
     add_test(NAME clash_end_to_end COMMAND b18_clash_widget_test "${CMAKE_CURRENT_BINARY_DIR}/clash-performance.png")
     set_tests_properties(clash_end_to_end PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 12)
+
+    add_executable(b18_registration_cancellation_test tests/registration_cancellation_test.cpp)
+    target_include_directories(b18_registration_cancellation_test PRIVATE app)
+    target_link_libraries(b18_registration_cancellation_test PRIVATE b18_portal_ui)
+    add_dependencies(b18_registration_cancellation_test b18_portal_worker b18_clash_worker b18_seat_worker)
+    add_test(NAME registration_cancellation COMMAND b18_registration_cancellation_test)
+    set_tests_properties(registration_cancellation PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 15)
+
+    add_test(NAME seat_cancellation COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/seat_cancellation_test.py" "$<TARGET_FILE:b18_seat_worker>")
+    set_tests_properties(seat_cancellation PROPERTIES TIMEOUT 15)
 
     set(B18_WORKERS "$<TARGET_FILE:b18_portal_worker>" "$<TARGET_FILE:b18_clash_worker>"
         "$<TARGET_FILE:b18_seat_worker>")

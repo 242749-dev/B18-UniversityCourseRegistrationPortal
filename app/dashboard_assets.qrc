@@ -1,0 +1,7 @@
+<RCC>
+    <qresource prefix="/dashboard">
+        <file alias="theme.qss">dashboard.qss</file>
+        <file alias="chevron-down.png">assets/chevron-down.png</file>
+        <file alias="chevron-up.png">assets/chevron-up.png</file>
+    </qresource>
+</RCC>

@@ -230,11 +230,14 @@ void wave(TestWindow& window, int size)
         require(until([&] { return window.requests->rowCount() > 0; }), "surge never submitted requests");
         for (int i = 0; i < 3; ++i) {
             window.pauseWorkers();
+            // Deliver frames written before the workers stopped before measuring the pause.
+            QApplication::processEvents();
             const auto received = window.outcomes.size();
             bool timerRan = false;
             QTimer::singleShot(75, &window, [&] { timerRan = true; });
-            require(until([&] { return timerRan; }) && window.outcomes.size() == received
-                        && processState(neighbor.pid) != 'T', "Qt or unrelated process stopped with the workers");
+            require(until([&] { return timerRan; }), "Qt stopped with the workers");
+            require(processState(neighbor.pid) != 'T', "An unrelated process stopped with the workers");
+            require(window.outcomes.size() == received, "Portal delivered an outcome while the workers were paused");
             window.resumeWorkers();
         }
     }

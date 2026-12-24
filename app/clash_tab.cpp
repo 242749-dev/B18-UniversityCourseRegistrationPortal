@@ -1,13 +1,12 @@
 #include "clash_tab.h"
+#include "dashboard_chart.h"
 #include "timetable_clash_checker/control.h"
 #include "timetable_clash_checker/timetable.h"
 
 #include <QComboBox>
-#include <QGridLayout>
-#include <QGroupBox>
 #include <QHeaderView>
 #include <QLabel>
-#include <QPainter>
+#include <QPushButton>
 #include <QTableWidget>
 #include <QTime>
 #include <QVBoxLayout>
@@ -41,15 +40,16 @@ public:
     explicit Chart(QWidget* parent) : QWidget(parent)
     {
         setObjectName("clashChart");
-        setMinimumSize(380, 260);
+        setMinimumSize(255, 176);
+        setAccessibleName(tr("FIFO and LRU cache hit rates by capacity"));
         QStringList details;
-        for (std::size_t i = 0; i < samples_.size(); ++i) {
-            for (int p = 0; p < 2; ++p) {
-                auto& m = samples_[i][p];
-                m = benchmark(static_cast<Policy>(p), i + 1);
+        for (int capacity = 1; capacity <= 6; ++capacity) {
+            for (int policy = 0; policy < 2; ++policy) {
+                const auto measures = benchmark(static_cast<Policy>(policy), capacity);
+                series_[policy].append({static_cast<double>(capacity), measures.rate()});
                 details << tr("%1 pages, %2: %3 hits, %4 misses, %5 faults, %6% hit rate")
-                    .arg(i + 1).arg(p ? "LRU" : "FIFO").arg(m.hits).arg(m.misses)
-                    .arg(m.faults()).arg(m.rate(), 0, 'f', 1);
+                    .arg(capacity).arg(policy ? "LRU" : "FIFO").arg(measures.hits).arg(measures.misses)
+                    .arg(measures.faults()).arg(measures.rate(), 0, 'f', 1);
             }
         }
         setAccessibleDescription(details.join("\n"));
@@ -58,25 +58,27 @@ public:
 
     void paintEvent(QPaintEvent*) override
     {
+        namespace ui = app::ui;
         QPainter painter(this);
-        painter.fillRect(rect(), palette().base());
-        const QColor colors[]{QColor("#2865ab"), QColor("#00816e")};
-        painter.setPen(palette().text().color());
-        painter.drawText(12, 21, tr("Hit rate by capacity · 24 identical lookups"));
-        const int step = (height() - 34) / samples_.size();
-        for (int i = 0; i < static_cast<int>(samples_.size()); ++i) {
-            for (int p = 0; p < 2; ++p) {
-                const auto rate = samples_[i][p].rate();
-                const int y = 34 + i * step + p * step / 2;
-                painter.drawText(12, y + 12, tr("%1  %2").arg(i + 1).arg(p ? "LRU" : "FIFO"));
-                painter.fillRect(85, y, (width() - 165) * rate / 100, 12, colors[p]);
-                painter.drawText(width() - 68, y + 12, QString::number(rate, 'f', 1) + "%");
-            }
+        ui::preparePlot(painter);
+        const int next = ui::legend(painter, 5, 13, QStringLiteral("FIFO"), ui::seriesBlue);
+        ui::legend(painter, next, 13, QStringLiteral("LRU"), ui::seriesTeal);
+        const QRectF plot(43, 27, width() - 62, height() - 69);
+        ui::plotAxes(painter, plot, 100, QStringLiteral("%"));
+        ui::plotLine(painter, plot, series_[0], 1, 6, 100, ui::seriesBlue, Qt::SolidLine, true);
+        ui::plotLine(painter, plot, series_[1], 1, 6, 100, ui::seriesTeal, Qt::DashLine);
+        painter.setPen(ui::muted);
+        for (int i = 0; i < 6; ++i) {
+            painter.drawText(QRectF(plot.left() + i * plot.width() / 5 - 10, plot.bottom() + 4, 20, 16),
+                             Qt::AlignCenter, QString::number(i + 1));
         }
+        painter.drawText(QRectF(plot.left(), plot.bottom() + 22, plot.width(), 16),
+                         Qt::AlignCenter, tr("Cache capacity (pages)"));
     }
 
 private:
-    std::array<std::array<Metrics, 2>, 6> samples_{};
+    std::array<QVector<QPointF>, 2> series_;
+
 };
 
 } // namespace
@@ -88,66 +90,84 @@ ClashTab::ClashTab(const QString& directory, QWidget* parent, app::WorkerGroup* 
       }, directory), stats_(new QLabel(this)), activity_(new QLabel(this)),
       status_(new QLabel(this)), results_(new QTableWidget(this))
 {
-    auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(22, 18, 22, 18);
-    layout->setSpacing(12);
+    namespace ui = app::ui;
+    auto* layout = ui::pageLayout(this);
+    auto* metrics = new QHBoxLayout;
+    metrics->setSpacing(10);
+    metrics_[0] = ui::metric(*metrics, this, tr("Requests checked"), ui::Tone::Info);
+    metrics_[1] = ui::metric(*metrics, this, tr("Conflicts found"), ui::Tone::Error);
+    metrics_[2] = ui::metric(*metrics, this, tr("Cache hits"), ui::Tone::Success);
+    metrics_[3] = ui::metric(*metrics, this, tr("Cache faults"), ui::Tone::Warning);
+    metrics_[4] = ui::metric(*metrics, this, tr("Cache hit rate"));
+    metrics_[4]->setText(QStringLiteral("0%"));
+    layout->addLayout(metrics);
 
-    auto* heading = new QLabel(tr("Timetable validation"), this);
-    QFont title = heading->font();
-    title.setPointSize(title.pointSize() + 7);
-    title.setBold(true);
-    heading->setFont(title);
-    layout->addWidget(heading);
+    auto* top = new QHBoxLayout;
+    top->setContentsMargins(0, 0, 0, 0);
+    top->setSpacing(12);
+    auto* timetableCard = ui::card(this);
+    timetableCard->addWidget(ui::text(tr("Course timetable"), "section", this));
+    auto* schedule = new QTableWidget(this);
+    ui::table(*schedule, {tr("Day"), tr("Time"), tr("Course")}, 2);
+    for (const auto i : {0, 1, 3, 2}) {
+        const auto meeting = meetings[i];
+        const auto course = name(courses[i].id);
+        append(schedule, {meeting.day == 1 ? tr("Monday") : tr("Tuesday"),
+                          timeOfDay(meeting.start) + " – " + timeOfDay(meeting.end), course});
+        schedule->item(schedule->rowCount() - 1, 2)->setToolTip(course);
+    }
+    timetableCard->addWidget(schedule, 1);
 
-    auto* live = new QGroupBox(tr("Worker status"), this);
-    auto* worker = new QGridLayout(live);
-    auto* pid = new QLabel(this);
-    pid->setObjectName("clashPid");
-    worker->addWidget(new QLabel(tr("Process PID"), live), 0, 0);
-    worker->addWidget(pid, 1, 0);
-    worker->addWidget(new QLabel(tr("Thread activity"), live), 0, 1);
-    worker->addWidget(activity_, 1, 1);
-    worker->setColumnStretch(1, 1);
-    layout->addWidget(live);
-
-    auto* controls = new QHBoxLayout;
+    auto* controlRow = new QHBoxLayout;
     auto* policy = new QComboBox(this);
     policy->setObjectName("clashPolicy");
     policy->addItems({"FIFO", "LRU"});
-    auto* policyLabel = new QLabel(tr("Live &cache policy (3 pages)"), this);
+    auto* policyLabel = ui::text(tr("Live &cache policy · 3 pages"), "field", this);
     policyLabel->setBuddy(policy);
-    controls->addWidget(policyLabel);
-    controls->addWidget(policy);
-    controls->addStretch();
-    controls->addWidget(stats_);
-    layout->addLayout(controls);
-    auto* top = new QHBoxLayout;
-    auto* schedule = new QTableWidget(this);
-    for (auto* table : {schedule, results_}) {
-        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        table->setSelectionBehavior(QAbstractItemView::SelectRows);
-        table->setAlternatingRowColors(true);
-        table->verticalHeader()->hide();
-        table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-        table->horizontalHeader()->setStretchLastSection(true);
-    }
-    schedule->setColumnCount(3);
-    schedule->setHorizontalHeaderLabels({tr("Course"), tr("Day"), tr("Time")});
-    for (std::size_t i = 0; i < meetings.size(); ++i) {
-        const auto m = meetings[i];
-        append(schedule, {name(courses[i].id), m.day == 1 ? tr("Monday") : tr("Tuesday"),
-                          timeOfDay(m.start) + " – " + timeOfDay(m.end)});
-    }
-    top->addWidget(schedule, 1);
-    top->addWidget(new Chart(this), 1);
-    layout->addLayout(top, 1);
-    layout->addWidget(new QLabel(tr("Validation history"), this));
+    controlRow->addWidget(policyLabel, 1);
+    controlRow->addWidget(policy);
+    timetableCard->addLayout(controlRow);
+    top->addWidget(timetableCard->parentWidget(), 3);
+
+    auto* comparison = ui::card(this);
+    comparison->addWidget(ui::text(tr("FIFO vs LRU"), "section", this));
+    comparison->addWidget(ui::text(tr("Cache hit rate · 24 lookups per policy"), "muted", this));
+    comparison->addWidget(new Chart(this), 1);
+    top->addWidget(comparison->parentWidget(), 2);
+    auto* schedules = new QWidget(this);
+    schedules->setLayout(top);
+    schedules->setMaximumHeight(345);
+    layout->addWidget(schedules, 5);
+
+    auto* history = ui::card(this);
+    history->addWidget(ui::text(tr("Validation history"), "section", this));
     results_->setObjectName("clashResults");
-    results_->horizontalHeader()->setResizeContentsPrecision(24);
-    results_->setColumnCount(4);
-    results_->setHorizontalHeaderLabels({tr("Request"), tr("Student"), tr("Course"), tr("Validation")});
-    layout->addWidget(results_, 1);
-    layout->addWidget(status_);
+    ui::table(*results_, {tr("Request"), tr("Student"), tr("Course"), tr("Validation")}, 3, 3);
+    results_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Interactive);
+    results_->setColumnWidth(2, 245);
+    history->addWidget(results_, 1);
+    layout->addWidget(history->parentWidget(), 4);
+
+    auto* worker = ui::card(this);
+    worker->setContentsMargins(12, 7, 12, 7);
+    auto* workerRow = new QHBoxLayout;
+    auto* pid = new QLabel(this);
+    pid->setObjectName("clashPid");
+    workerRow->addWidget(ui::text(tr("Worker PID"), "field", this));
+    workerRow->addWidget(pid);
+    workerRow->addSpacing(8);
+    workerRow->addWidget(stats_, 1);
+    auto* details = new QPushButton(tr("Worker details"), this);
+    details->setCheckable(true);
+    workerRow->addWidget(details);
+    worker->addLayout(workerRow);
+    worker->addWidget(activity_);
+    worker->addWidget(status_);
+    activity_->hide();
+    status_->hide();
+    connect(details, &QPushButton::toggled, activity_, &QLabel::setVisible);
+    connect(details, &QPushButton::toggled, status_, &QLabel::setVisible);
+    layout->addWidget(worker->parentWidget());
 
     connect(policy, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int p) {
         process_.submit(encodeControl({Type::SetPolicy, static_cast<std::uint8_t>(p)}));
@@ -158,6 +178,7 @@ ClashTab::ClashTab(const QString& directory, QWidget* parent, app::WorkerGroup* 
         pid->setText(tr("Stopped"));
         policy->setEnabled(false);
         activity_->clear();
+        status_->show();
         status_->setText(tr("Validation worker stopped. Restart the portal to resume registration."));
         emit workerStopped();
     });
@@ -171,22 +192,46 @@ ClashTab::ClashTab(const QString& directory, QWidget* parent, app::WorkerGroup* 
 
 void ClashTab::receive(const ipc::Frame& frame)
 {
-    if (auto msg = ipc::decode(frame); msg && msg->type == ipc::MessageType::ValidationResult) {
-        append(results_, {QString::number(msg->requestId), QString::number(msg->studentId),
-                          name(msg->courseId), msg->validation == ipc::ValidationStatus::Clear
-                              ? tr("Clear") : tr("Clash with %1").arg(conflict_)});
-        conflict_.clear();
+    if (const auto msg = ipc::decode(frame)) {
+        QString outcome;
+        if (msg->type == ipc::MessageType::ValidationResult) {
+            outcome = msg->validation == ipc::ValidationStatus::Clear ? tr("Clear") : tr("Clash with %1").arg(conflict_);
+        } else if (msg->type == ipc::MessageType::PromotionValidation) {
+            outcome = msg->validation == ipc::ValidationStatus::Clear
+                ? tr("Promotion check clear") : tr("Promotion clash with %1").arg(conflict_);
+        } else if (msg->type == ipc::MessageType::TimetableRelease) {
+            outcome = tr("Registration reservation released");
+        }
+        if (!outcome.isEmpty()) {
+            append(results_, {QString::number(msg->requestId), QString::number(msg->studentId), name(msg->courseId), outcome});
+            auto* validation = results_->item(results_->rowCount() - 1, 3);
+            validation->setToolTip(outcome);
+            const bool overlap = msg->validation == ipc::ValidationStatus::Clash;
+            using app::ui::Tone;
+            app::ui::status(validation, overlap ? Tone::Error :
+                            (msg->validation == ipc::ValidationStatus::Clear ? Tone::Success : Tone::Neutral));
+            if (overlap) {
+                metrics_[1]->setText(QString::number(++conflicts_));
+            }
+        }
+        if (msg->type == ipc::MessageType::ValidationResult || msg->type == ipc::MessageType::PromotionValidation) {
+            conflict_.clear();
+        }
         return;
     }
     const auto event = decodeControl(frame);
     if (!event) return;
     switch (event->type) {
     case Type::Stats:
+        metrics_[2]->setText(QString::number(event->first));
+        metrics_[3]->setText(QString::number(event->third));
+        metrics_[4]->setText(tr("%1%").arg(Metrics{event->first, event->second}.rate(), 0, 'f', 1));
         stats_->setText(tr("%1 hits   %2 misses   %3 faults   %4% hit rate")
             .arg(event->first).arg(event->second).arg(event->third)
             .arg(Metrics{event->first, event->second}.rate(), 0, 'f', 1));
         break;
     case Type::Activity:
+        metrics_[0]->setText(QString::number(event->first));
         activity_->setText(tr("Receiver listening   ·   Validator %1 (%2 checked, %3 KiB stack)   ·   Seat FIFO %4 (%5 pending)")
             .arg(event->detail & Validating ? tr("busy") : tr("idle")).arg(event->first)
             .arg(event->third / 1024).arg(event->detail & Connected ? tr("connected") : tr("retrying"))

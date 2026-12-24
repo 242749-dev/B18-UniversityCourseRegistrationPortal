@@ -4,8 +4,9 @@
 
 #include <QApplication>
 #include <QSocketNotifier>
+#include <QPushButton>
 #include <QString>
-#include <QTabWidget>
+#include <QStackedWidget>
 #include <QTimer>
 
 #include <csignal>
@@ -39,15 +40,20 @@ int main(int argc, char* argv[])
     window.show();
 
     if (application.arguments().contains(QStringLiteral("--smoke-test"))) {
-        auto* tabs = qobject_cast<QTabWidget*>(window.centralWidget());
-        QTimer::singleShot(0, &window, [&application, &window, tabs] {
-            if (!window.isVisible() || !tabs || tabs->count() != 4) {
+        auto* pages = window.findChild<QStackedWidget*>(QStringLiteral("modulePages"));
+        QTimer::singleShot(0, &window, [&application, &window, pages] {
+            if (!window.isVisible() || !pages || pages->count() != 4) {
                 application.exit(1);
                 return;
             }
-            for (int index = 0; index < tabs->count(); ++index) {
-                tabs->setCurrentIndex(index);
-                if (!tabs->currentWidget()->isVisible()) {
+            for (int index = 0; index < pages->count(); ++index) {
+                auto* navigation = window.findChild<QPushButton*>(QStringLiteral("moduleNav%1").arg(index));
+                if (!navigation) {
+                    application.exit(1);
+                    return;
+                }
+                navigation->click();
+                if (!navigation->isChecked() || pages->currentIndex() != index || !pages->currentWidget()->isVisible()) {
                     application.exit(1);
                     return;
                 }

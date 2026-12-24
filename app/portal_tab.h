@@ -6,7 +6,9 @@
 #include <QWidget>
 
 #include <array>
+#include <functional>
 #include <unordered_map>
+#include <unordered_set>
 
 class QComboBox;
 class QLabel;
@@ -28,16 +30,24 @@ public:
     void registrationUnavailable();
     bool canRegister() const { return workerReady_ && registrationAvailable_ && !closing_; }
     int pendingRegistrations() const { return totals_[0] + totals_[1] + totals_[2]; }
+    bool hasPendingRemovals() const { return !pendingRemovals_.empty(); }
     std::uint64_t submitRegistration(std::uint64_t studentId, std::uint64_t courseId);
+    void setRemovalHandler(std::function<bool(const ipc::Frame&)> handler);
+    void updateWaitlistPosition(qulonglong requestId, qulonglong position);
     void finishSubmitting();
 
 signals:
     void registrationAvailabilityChanged();
     void registrationFinished(qulonglong requestId, bool interrupted);
     void allocationReceived(const b18::ipc::Frame& frame);
+    void timetableFeedback(const b18::ipc::Frame& frame);
+    void removalFinished();
 
 private:
-    enum class RequestState { Queued, PendingIntegration, AwaitingAllocation, Completed, Rejected, Waiting, Interrupted };
+    enum class RequestState {
+        Queued, PendingIntegration, AwaitingAllocation, Completed, Rejected, Waiting, Interrupted,
+        Cancelled, LeftWaitlist
+    };
 
     void submit(int count);
     void receive(const ipc::Frame& frame);
@@ -45,12 +55,17 @@ private:
     void interruptPending();
     void setRunning(bool running);
     void log(const QString& message);
-    void setStatus(std::uint64_t requestId, RequestState state);
+    void setStatus(std::uint64_t requestId, RequestState state, bool update = false);
     void updateCounts();
+    void updateRemovalButtons();
+    void removeSelected(ipc::AllocationStatus status);
+    void receiveUpdate(const ipc::Message& result);
 
     PortalProcess process_;
     std::unordered_map<std::uint64_t, int> rows_;
-    std::array<int, 7> totals_{};
+    std::array<int, 9> totals_{};
+    std::function<bool(const ipc::Frame&)> submitRemoval_;
+    std::unordered_set<std::uint64_t> pendingRemovals_;
     std::uint64_t nextRequest_ = 1;
     qint64 workerPid_ = -1;
     bool workerReady_ = false;
@@ -63,11 +78,14 @@ private:
     QSpinBox* batchSize_;
     QPushButton* register_;
     QPushButton* batch_;
+    QPushButton* cancel_;
+    QPushButton* leave_;
     QPushButton* compare_;
     QPushButton* refresh_;
     QLabel* pid_;
     QLabel* queue_;
     QLabel* activity_;
+    std::array<QLabel*, 6> countCards_{};
     QLabel* counts_;
     QTableWidget* requests_;
     QPlainTextEdit* log_;

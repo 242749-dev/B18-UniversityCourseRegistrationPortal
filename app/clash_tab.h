@@ -25,6 +25,8 @@ private:
 
     app::WorkerProcess process_;
     QLabel *stats_, *activity_, *status_;
+    std::array<QLabel*, 5> metrics_{};
+    qulonglong conflicts_ = 0;
     QTableWidget* results_;
     QString conflict_;
 };

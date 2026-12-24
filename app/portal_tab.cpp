@@ -1,6 +1,7 @@
 #include "portal_tab.h"
 
 #include "performance_chart.h"
+#include "dashboard_style.h"
 
 #include "course_catalog.h"
 #include "student_portal/control.h"
@@ -9,7 +10,6 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QGridLayout>
-#include <QGroupBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -18,7 +18,6 @@
 #include <QPushButton>
 #include <QRegularExpressionValidator>
 #include <QSpinBox>
-#include <QSplitter>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
@@ -46,23 +45,27 @@ PortalTab::PortalTab(QWidget* parent, app::WorkerGroup* group)
       policy_(new QComboBox(this)), batchSize_(new QSpinBox(this)),
       register_(new QPushButton(tr("Submit request"), this)),
       batch_(new QPushButton(tr("Submit batch"), this)),
+      cancel_(new QPushButton(tr("Cancel Registration"), this)),
+      leave_(new QPushButton(tr("Leave Waitlist"), this)),
       compare_(new QPushButton(tr("Run benchmark"), this)),
       refresh_(new QPushButton(tr("Refresh stats"), this)), pid_(new QLabel(tr("Starting"), this)),
       queue_(new QLabel(QStringLiteral("—"), this)), activity_(new QLabel(QStringLiteral("—"), this)),
-      counts_(new QLabel(this)), requests_(new QTableWidget(0, 6, this)),
+      counts_(new QLabel(this)), requests_(new QTableWidget(0, 7, this)),
       log_(new QPlainTextEdit(this)), chart_(new app::PerformanceChart({tr("FCFS"), tr("SJF")},
           tr("Run the benchmark to compare both policies on the same 12 requests."), this))
 {
-    auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(22, 18, 22, 18);
-    layout->setSpacing(12);
-
-    auto* heading = new QLabel(tr("Course registration"), this);
-    QFont title = heading->font();
-    title.setPointSize(title.pointSize() + 7);
-    title.setBold(true);
-    heading->setFont(title);
-    layout->addWidget(heading);
+    namespace ui = app::ui;
+    auto* layout = ui::pageLayout(this);
+    auto* metrics = new QHBoxLayout;
+    metrics->setSpacing(10);
+    const std::array<QString, 6> captions{tr("Pending"), tr("Allocated"), tr("Waitlisted"),
+                                          tr("Rejected"), tr("Cancelled"), tr("Left waitlist")};
+    const std::array<ui::Tone, 6> tones{ui::Tone::Info, ui::Tone::Success, ui::Tone::Warning,
+                                      ui::Tone::Error, ui::Tone::Neutral, ui::Tone::Neutral};
+    for (std::size_t i = 0; i < captions.size(); ++i) {
+        countCards_[i] = ui::metric(*metrics, this, captions[i], tones[i]);
+    }
+    layout->addLayout(metrics);
 
     chart_->setObjectName(QStringLiteral("portalPerformanceChart"));
     chart_->setAccessibleName(tr("Measured FCFS and SJF benchmark results"));
@@ -73,92 +76,121 @@ PortalTab::PortalTab(QWidget* parent, app::WorkerGroup* group)
     requests_->setObjectName(QStringLiteral("portalRequests"));
     batchSize_->setObjectName(QStringLiteral("portalBatchSize"));
     batch_->setObjectName(QStringLiteral("portalSubmitBatch"));
+    cancel_->setObjectName(QStringLiteral("portalCancelRegistration"));
+    leave_->setObjectName(QStringLiteral("portalLeaveWaitlist"));
     compare_->setObjectName(QStringLiteral("portalCompare"));
     student_->setValidator(new QRegularExpressionValidator(
         QRegularExpression(QStringLiteral("[1-9][0-9]{0,19}")), student_));
     for (const auto& course : courses) {
         course_->addItem(QString::fromUtf8(course.name), QVariant::fromValue<qulonglong>(course.id));
     }
-    policy_->addItem(tr("FCFS (arrival order)"));
-    policy_->addItem(tr("SJF (shortest ready job)"));
+    policy_->addItems({tr("FCFS · Arrival order"), tr("SJF · Shortest job")});
     batchSize_->setRange(2, 100);
     batchSize_->setValue(10);
     batchSize_->setAccessibleName(tr("Number of simultaneous requests"));
+    ui::button(register_, "primary");
+    ui::button(cancel_, "danger");
+
+    auto* registration = ui::card(this);
+    auto* formHeader = new QHBoxLayout;
+    formHeader->addWidget(ui::text(tr("New registration"), "section", this), 1);
+    auto* batchLabel = ui::text(tr("Batch size"), "field", this);
+    batchLabel->setBuddy(batchSize_);
+    formHeader->addWidget(batchLabel);
+    formHeader->addWidget(batchSize_);
+    formHeader->addWidget(batch_);
+    registration->addLayout(formHeader);
+
     auto* form = new QGridLayout;
-    auto* studentLabel = new QLabel(tr("&Student ID"), this);
-    auto* courseLabel = new QLabel(tr("&Course"), this);
-    auto* policyLabel = new QLabel(tr("Scheduling &policy"), this);
-    studentLabel->setBuddy(student_);
-    courseLabel->setBuddy(course_);
-    policyLabel->setBuddy(policy_);
-    form->addWidget(studentLabel, 0, 0);
-    form->addWidget(courseLabel, 0, 1);
-    form->addWidget(policyLabel, 0, 2);
-    form->addWidget(new QLabel(tr("Batch size"), this), 0, 4);
-    form->addWidget(student_, 1, 0);
-    form->addWidget(course_, 1, 1);
-    form->addWidget(policy_, 1, 2);
+    form->setHorizontalSpacing(10);
+    form->setVerticalSpacing(4);
+    const std::array<QString, 3> fields{tr("&Student ID"), tr("&Course"), tr("Scheduling &policy")};
+    const std::array<QWidget*, 3> inputs{student_, course_, policy_};
+    for (int i = 0; i < 3; ++i) {
+        auto* label = ui::text(fields[i], "field", this);
+        label->setBuddy(inputs[i]);
+        form->addWidget(label, 0, i);
+        form->addWidget(inputs[i], 1, i);
+    }
     form->addWidget(register_, 1, 3);
-    form->addWidget(batchSize_, 1, 4);
-    form->addWidget(batch_, 1, 5);
-    form->setColumnStretch(1, 1);
-    layout->addLayout(form);
+    form->setColumnStretch(0, 1);
+    form->setColumnStretch(1, 3);
+    form->setColumnStretch(2, 1);
+    registration->addLayout(form);
+    layout->addWidget(registration->parentWidget());
 
-    auto* live = new QGroupBox(tr("Worker status"), this);
-    auto* liveLayout = new QGridLayout(live);
-    liveLayout->addWidget(new QLabel(tr("Process PID"), live), 0, 0);
-    liveLayout->addWidget(pid_, 1, 0);
-    liveLayout->addWidget(new QLabel(tr("Scheduling queue"), live), 0, 1);
-    liveLayout->addWidget(queue_, 1, 1);
-    liveLayout->addWidget(new QLabel(tr("Thread activity"), live), 0, 2);
-    liveLayout->addWidget(activity_, 1, 2);
-    liveLayout->addWidget(refresh_, 1, 3);
-    liveLayout->setColumnStretch(2, 1);
-    layout->addWidget(live);
+    ui::table(*requests_, {tr("ID"), tr("Student"), tr("Course"), tr("Status"), tr("Wait"),
+                           tr("Total"), tr("Pos.")}, 3, 3);
+    requests_->setSelectionMode(QAbstractItemView::SingleSelection);
+    requests_->horizontalHeader()->setMinimumSectionSize(34);
+    requests_->horizontalHeaderItem(4)->setToolTip(tr("Scheduling wait in milliseconds"));
+    requests_->horizontalHeaderItem(5)->setToolTip(tr("Scheduling turnaround in milliseconds"));
+    requests_->horizontalHeaderItem(6)->setToolTip(tr("Waitlist position"));
+    for (const auto& column : {std::pair<int, int>{0, 37}, {1, 71}, {2, 76}, {4, 59}, {5, 61}, {6, 36}}) {
+        requests_->horizontalHeader()->setSectionResizeMode(column.first, QHeaderView::Interactive);
+        requests_->setColumnWidth(column.first, column.second);
+    }
+    auto* history = ui::card(this);
+    auto* historyTitle = new QHBoxLayout;
+    historyTitle->addWidget(ui::text(tr("Registration history"), "section", this), 1);
+    historyTitle->addWidget(ui::text(tr("Timings in ms"), "muted", this));
+    history->addLayout(historyTitle);
+    history->addWidget(requests_, 1);
+    auto* actions = new QHBoxLayout;
+    actions->addWidget(cancel_);
+    actions->addWidget(leave_);
+    actions->addStretch();
+    history->addLayout(actions);
 
-    requests_->setHorizontalHeaderLabels({tr("Request"), tr("Student"), tr("Course"),
-                                          tr("Status"), tr("Wait (ms)"), tr("Turnaround (ms)")});
-    requests_->setSelectionBehavior(QAbstractItemView::SelectRows);
-    requests_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    requests_->setAlternatingRowColors(true);
-    requests_->verticalHeader()->hide();
-    requests_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    // Bound the work per cell update as registration history grows.
-    requests_->horizontalHeader()->setResizeContentsPrecision(24);
-    requests_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
-    auto* tablePanel = new QWidget(this);
-    auto* tableLayout = new QVBoxLayout(tablePanel);
-    tableLayout->setContentsMargins(0, 0, 0, 0);
-    tableLayout->addWidget(counts_);
-    tableLayout->addWidget(requests_, 1);
+    auto* benchmark = ui::card(this);
+    auto* benchmarkHeader = new QHBoxLayout;
+    benchmarkHeader->addWidget(ui::text(tr("FCFS vs SJF"), "section", this), 1);
+    benchmarkHeader->addWidget(compare_);
+    benchmark->addLayout(benchmarkHeader);
+    benchmark->addWidget(ui::text(tr("Scheduling benchmark · 12 requests per policy"), "muted", this));
+    benchmark->addWidget(chart_, 1);
 
+    auto* panels = new QHBoxLayout;
+    panels->setSpacing(12);
+    panels->addWidget(history->parentWidget(), 5);
+    panels->addWidget(benchmark->parentWidget(), 3);
+    layout->addLayout(panels, 1);
+
+    auto* live = ui::card(this);
+    live->setContentsMargins(12, 7, 12, 7);
+    auto* liveRow = new QHBoxLayout;
+    auto* events = new QPushButton(tr("Event log"), this);
+    events->setCheckable(true);
+    liveRow->addWidget(ui::text(tr("Worker PID"), "field", this));
+    liveRow->addWidget(pid_);
+    liveRow->addSpacing(8);
+    liveRow->addWidget(queue_, 1);
+    liveRow->addWidget(refresh_);
+    liveRow->addWidget(events);
+    live->addLayout(liveRow);
     log_->setReadOnly(true);
     log_->setMaximumBlockCount(300);
     log_->setAccessibleName(tr("Worker event log"));
-    auto* sidebar = new QWidget(this);
-    sidebar->setMinimumWidth(315);
-    auto* sideLayout = new QVBoxLayout(sidebar);
-    sideLayout->setContentsMargins(0, 0, 0, 0);
-    auto* benchmarkHeader = new QHBoxLayout;
-    benchmarkHeader->addWidget(new QLabel(tr("Scheduling comparison"), sidebar), 1);
-    benchmarkHeader->addWidget(compare_);
-    sideLayout->addLayout(benchmarkHeader);
-    sideLayout->addWidget(chart_);
-    sideLayout->addWidget(new QLabel(tr("Event log"), sidebar));
-    sideLayout->addWidget(log_, 1);
-
-    auto* panels = new QSplitter(this);
-    panels->setChildrenCollapsible(false);
-    panels->addWidget(tablePanel);
-    panels->addWidget(sidebar);
-    panels->setStretchFactor(0, 2);
-    panels->setStretchFactor(1, 1);
-    panels->setSizes({780, 370});
-    layout->addWidget(panels, 1);
+    log_->setFixedHeight(95);
+    live->addWidget(activity_);
+    live->addWidget(counts_);
+    live->addWidget(log_);
+    activity_->hide();
+    counts_->hide();
+    log_->hide();
+    connect(events, &QPushButton::toggled, this, [this](bool open) {
+        activity_->setVisible(open);
+        counts_->setVisible(open);
+        log_->setVisible(open);
+    });
+    layout->addWidget(live->parentWidget());
 
     connect(register_, &QPushButton::clicked, this, [this] { submit(1); });
     connect(student_, &QLineEdit::returnPressed, this, [this] { submit(1); });
     connect(batch_, &QPushButton::clicked, this, [this] { submit(batchSize_->value()); });
+    connect(requests_, &QTableWidget::itemSelectionChanged, this, &PortalTab::updateRemovalButtons);
+    connect(cancel_, &QPushButton::clicked, this, [this] { removeSelected(ipc::AllocationStatus::Allocated); });
+    connect(leave_, &QPushButton::clicked, this, [this] { removeSelected(ipc::AllocationStatus::Waitlisted); });
     connect(policy_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
         process_.submit(encodeControl({ControlType::SetPolicy, static_cast<std::uint8_t>(index)}));
     });
@@ -194,6 +226,55 @@ void PortalTab::setRunning(bool running)
     compare_->setEnabled(running && !closing_);
     refresh_->setEnabled(running && !closing_);
     policy_->setEnabled(running && !closing_);
+    updateRemovalButtons();
+}
+
+void PortalTab::setRemovalHandler(std::function<bool(const ipc::Frame&)> handler)
+{
+    submitRemoval_ = std::move(handler);
+    updateRemovalButtons();
+}
+
+void PortalTab::updateRemovalButtons()
+{
+    const auto selected = requests_->selectionModel()->selectedRows();
+    const auto row = selected.empty() ? -1 : selected.front().row();
+    const auto* state = requests_->item(row, 3);
+    const bool enabled = state && canRegister() && submitRemoval_
+        && !pendingRemovals_.count(requests_->item(row, 0)->text().toULongLong());
+    cancel_->setEnabled(enabled && state->data(Qt::UserRole).toInt() == static_cast<int>(RequestState::Completed));
+    leave_->setEnabled(enabled && state->data(Qt::UserRole).toInt() == static_cast<int>(RequestState::Waiting));
+}
+
+void PortalTab::removeSelected(ipc::AllocationStatus status)
+{
+    const auto selected = requests_->selectionModel()->selectedRows();
+    if (selected.empty() || !(status == ipc::AllocationStatus::Allocated ? cancel_ : leave_)->isEnabled()) {
+        return;
+    }
+    const int row = selected.front().row();
+    const ipc::Message request{ipc::MessageType::RemovalRequest, ipc::ValidationStatus::Pending, status,
+                               requests_->item(row, 0)->text().toULongLong(),
+                               requests_->item(row, 1)->text().toULongLong(),
+                               requests_->item(row, 2)->data(Qt::UserRole).toULongLong()};
+    if (submitRemoval_(*ipc::encode(request))) {
+        pendingRemovals_.insert(request.requestId);
+        updateRemovalButtons();
+    } else {
+        log(tr("Could not send the removal request."));
+    }
+}
+
+void PortalTab::updateWaitlistPosition(qulonglong requestId, qulonglong position)
+{
+    const auto row = rows_.find(requestId);
+    if (row != rows_.end()) {
+        auto* status = requests_->item(row->second, 3);
+        status->setData(Qt::UserRole + 1, position);
+        if (status->data(Qt::UserRole).toInt() == static_cast<int>(RequestState::Waiting)) {
+            requests_->item(row->second, 6)->setText(amount(position));
+        }
+    }
 }
 
 void PortalTab::submit(int count)
@@ -242,10 +323,14 @@ std::uint64_t PortalTab::submitRegistration(std::uint64_t studentId, std::uint64
     rows_.emplace(request.requestId, row);
     requests_->setItem(row, 0, new QTableWidgetItem(amount(request.requestId)));
     requests_->setItem(row, 1, new QTableWidgetItem(amount(studentId)));
+    requests_->item(row, 1)->setToolTip(amount(studentId));
     requests_->setItem(row, 2, new QTableWidgetItem(QString::fromUtf8(course->name).section(QStringLiteral(" · "), 0, 0)));
+    requests_->item(row, 2)->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(courseId));
+    requests_->item(row, 2)->setToolTip(QString::fromUtf8(course->name));
     requests_->setItem(row, 3, new QTableWidgetItem);
     requests_->setItem(row, 4, new QTableWidgetItem(QStringLiteral("—")));
     requests_->setItem(row, 5, new QTableWidgetItem(QStringLiteral("—")));
+    requests_->setItem(row, 6, new QTableWidgetItem(QStringLiteral("—")));
     setStatus(request.requestId, RequestState::Queued);
     return request.requestId;
 }
@@ -258,9 +343,23 @@ void PortalTab::finishSubmitting()
 
 void PortalTab::receive(const ipc::Frame& frame)
 {
-    if (const auto result = ipc::decode(frame);
-        result && result->type == ipc::MessageType::AllocationResult) {
+    if (const auto result = ipc::decode(frame)) {
+        switch (result->type) {
+        case ipc::MessageType::RegistrationUpdate:
+            receiveUpdate(*result);
+            return;
+        case ipc::MessageType::TimetableRelease:
+        case ipc::MessageType::PromotionRequest:
+        case ipc::MessageType::PromotionSettlement:
+            emit timetableFeedback(frame);
+            return;
+        case ipc::MessageType::AllocationResult:
+            break;
+        default:
+            return;
+        }
         emit allocationReceived(frame);
+        emit timetableFeedback(frame);
         RequestState state = RequestState::Rejected;
         QString outcome = tr("timetable clash");
         if (result->allocation == ipc::AllocationStatus::Allocated) {
@@ -339,19 +438,45 @@ void PortalTab::receive(const ipc::Frame& frame)
     }
 }
 
-void PortalTab::setStatus(std::uint64_t requestId, RequestState state)
+void PortalTab::receiveUpdate(const ipc::Message& result)
+{
+    using A = ipc::AllocationStatus;
+    if (result.allocation == A::Allocated) {
+        setStatus(result.requestId, RequestState::Completed, true);
+        log(tr("Request %1 — promoted from the waitlist.").arg(amount(result.requestId)));
+        return;
+    }
+    if (result.allocation == A::Cancelled || result.allocation == A::LeftWaitlist) {
+        setStatus(result.requestId, result.allocation == A::Cancelled
+            ? RequestState::Cancelled : RequestState::LeftWaitlist, true);
+        log(result.allocation == A::Cancelled
+            ? tr("Request %1 — registration cancelled.").arg(amount(result.requestId))
+            : tr("Request %1 — left the waitlist.").arg(amount(result.requestId)));
+    } else {
+        log(tr("Request %1 — the registration changed before it could be removed.").arg(amount(result.requestId)));
+    }
+    if (pendingRemovals_.erase(result.requestId)) {
+        updateRemovalButtons();
+        emit removalFinished();
+    }
+}
+
+void PortalTab::setStatus(std::uint64_t requestId, RequestState state, bool update)
 {
     const auto row = rows_.find(requestId);
     if (row == rows_.end()) {
         return;
     }
-    const std::array<QString, 7> names{
+    const std::array<QString, 9> names{
         tr("Queued"), tr("Pending integration"), tr("Awaiting allocation"),
-        tr("Completed"), tr("Rejected"), tr("Waiting list"), tr("Interrupted")
+        tr("Completed"), tr("Rejected"), tr("Waiting list"), tr("Interrupted"),
+        tr("Cancelled"), tr("Left waitlist")
     };
     auto* item = requests_->item(row->second, 3);
     const auto previous = item->data(Qt::UserRole);
-    if (previous.isValid() && previous.toInt() >= static_cast<int>(RequestState::Completed)) {
+    if (previous.isValid() && previous.toInt() >= static_cast<int>(RequestState::Completed)
+        && (!update || (previous.toInt() != static_cast<int>(RequestState::Completed)
+                        && previous.toInt() != static_cast<int>(RequestState::Waiting)))) {
         return;
     }
     if (previous.isValid()) {
@@ -360,17 +485,29 @@ void PortalTab::setStatus(std::uint64_t requestId, RequestState state)
     ++totals_[static_cast<std::size_t>(state)];
     item->setData(Qt::UserRole, static_cast<int>(state));
     item->setText(names[static_cast<std::size_t>(state)]);
+    using app::ui::Tone;
+    const std::array<Tone, 9> tones{Tone::Info, Tone::Info, Tone::Info, Tone::Success, Tone::Error,
+                                    Tone::Warning, Tone::Error, Tone::Neutral, Tone::Neutral};
+    app::ui::status(item, tones[static_cast<std::size_t>(state)]);
+    const auto position = item->data(Qt::UserRole + 1);
+    requests_->item(row->second, 6)->setText(state == RequestState::Waiting && position.isValid()
+        ? amount(position.toULongLong()) : QStringLiteral("—"));
+    updateRemovalButtons();
     updateCounts();
-    if (state >= RequestState::Completed) {
+    if (!update && state >= RequestState::Completed) {
         emit registrationFinished(requestId, state == RequestState::Interrupted);
     }
 }
 
 void PortalTab::updateCounts()
 {
-    counts_->setText(tr("Pending %1   Completed %2   Rejected %3   Waiting %4   Interrupted %5")
+    const std::array<int, 6> values{pendingRegistrations(), totals_[3], totals_[5], totals_[4], totals_[7], totals_[8]};
+    for (std::size_t index = 0; index < values.size(); ++index) {
+        countCards_[index]->setNum(values[index]);
+    }
+    counts_->setText(tr("Pending %1   Completed %2   Rejected %3   Waiting %4   Interrupted %5   Cancelled %6   Left waitlist %7")
         .arg(pendingRegistrations()).arg(totals_[3]).arg(totals_[4])
-        .arg(totals_[5]).arg(totals_[6]));
+        .arg(totals_[5]).arg(totals_[6]).arg(totals_[7]).arg(totals_[8]));
 }
 
 void PortalTab::stopped(int status)
@@ -399,6 +536,7 @@ void PortalTab::registrationUnavailable()
     registrationAvailable_ = false;
     register_->setEnabled(false);
     batch_->setEnabled(false);
+    updateRemovalButtons();
     interruptPending();
     emit registrationAvailabilityChanged();
     log(tr("A registration worker stopped. Restart the portal to resume registration."));
@@ -406,12 +544,17 @@ void PortalTab::registrationUnavailable()
 
 void PortalTab::interruptPending()
 {
+    const bool interruptedRemoval = !pendingRemovals_.empty();
+    pendingRemovals_.clear();
     for (const auto& row : rows_) {
         const auto state = static_cast<RequestState>(requests_->item(row.second, 3)->data(Qt::UserRole).toInt());
         if (state == RequestState::Queued || state == RequestState::PendingIntegration
             || state == RequestState::AwaitingAllocation) {
             setStatus(row.first, RequestState::Interrupted);
         }
+    }
+    if (interruptedRemoval) {
+        emit removalFinished();
     }
 }
 
